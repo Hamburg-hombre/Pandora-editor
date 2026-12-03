@@ -346,8 +346,9 @@ def describe_crt(path, data):
         lines.append('AI names (from Global.LVL):')
         for name in ai_names[:30]:
             lines.append('  ' + name)
-    lines += ['', 'The table can be edited byte by byte with the patch box below.',
-              'Keep a name hash in sync with any string you rename in Global.LVL.']
+    lines += ['', 'Use the "CRT templates" page to edit template names/hashes, AI character',
+              'models and Help Hint Panel text. The patch box below stays available for raw',
+              'bytes. Keep a name hash in sync with any string you rename in Global.LVL.']
     return '\n'.join(lines)
 
 
@@ -527,9 +528,11 @@ def describe_nslbc(path, data):
     except Exception as e:
         lines.append('')
         lines.append('Disassembly skipped: %s: %s' % (type(e).__name__, e))
-    lines += ['', 'Full disassembly: python nslbc_dis.py <work> <level>  (see NSLBC_Format.md).',
-              'Byte edits with the patch box stay valid; do not reorder sections or change',
-              'the code/string size fields without fixing the callback offsets.']
+    lines += ['', 'The "Script" page lists every callback block and its instructions; select',
+              'one to edit a callback name, a u32/hash operand, a fog colour or a string.',
+              'Full disassembly: python nslbc_dis.py <work> <level>  (see NSLBC_Format.md).',
+              'All editor edits stay in place; do not reorder sections or change the',
+              'code/string size fields without fixing the callback offsets.']
     return '\n'.join(lines)
 
 

@@ -58,6 +58,7 @@ try:
     import objects_lp as lpmod
     import extra_files
     import structured_edit
+    import struct_editors
     import sound as soundmod
 except Exception as _e:
     _fatal('Could not load the tool files (%s: %s).\nKeep ALL the .py files from the zip in the same folder.'
@@ -1111,6 +1112,45 @@ if tk is not None:
             self.btn_struct_apply.grid(row=1, column=2, padx=(8, 0))
             sef.columnconfigure(1, weight=1)
             self.struct_rows = {}
+
+            # ---- dedicated structured editors for Templates.CRT and Script.NSLBC
+            def _make_editor_page(tab_text, columns, hint, widths):
+                page = ttk.Frame(self.data_nb, padding=2)
+                self.data_nb.add(page, text=tab_text)
+                bar = ttk.Frame(page)
+                bar.pack(fill='x')
+                label = tk.StringVar(value=hint)
+                ttk.Label(bar, textvariable=label).pack(side='left')
+                pan = ttk.PanedWindow(page, orient='horizontal')
+                pan.pack(fill='both', expand=True, pady=(4, 0))
+                left, right = ttk.Frame(pan), ttk.Frame(pan)
+                pan.add(left, weight=3)
+                pan.add(right, weight=4)
+                tree = ttk.Treeview(left, columns=columns, show='tree headings', height=12)
+                tree.heading('#0', text='Section / item')
+                tree.column('#0', width=250, stretch=True)
+                for c, wd in zip(columns, widths):
+                    tree.heading(c, text=c.capitalize())
+                    tree.column(c, width=wd, stretch=(c == columns[0]))
+                tsb = ttk.Scrollbar(left, command=tree.yview)
+                tree.configure(yscrollcommand=tsb.set)
+                tree.pack(side='left', fill='both', expand=True)
+                tsb.pack(side='right', fill='y')
+                frame = ttk.LabelFrame(right, text=' Selected item ', padding=6)
+                frame.pack(fill='both', expand=True)
+                return dict(page=page, label=label, tree=tree, frame=frame,
+                            default=hint, vars={}, current=None, doc=None, items={})
+
+            crt_hint = ('Open Templates.CRT to edit object/AI templates, AI character models '
+                        'and Help Hint Panel text.')
+            self.crt_slot = _make_editor_page(
+                'CRT templates', ('hash', 'model', 'index'), crt_hint, (120, 130, 70))
+            self.crt_slot['tree'].bind('<<TreeviewSelect>>', self.on_crt_select)
+            nslbc_hint = ('Open a level\'s Script.NSLBC to edit callbacks, script instructions '
+                          'and their strings.')
+            self.nslbc_slot = _make_editor_page(
+                'Script', ('hash', 'offset', 'length'), nslbc_hint, (110, 80, 70))
+            self.nslbc_slot['tree'].bind('<<TreeviewSelect>>', self.on_nslbc_select)
 
             # ---- names tab (CodeStrings.CHR)
             ct = ttk.Frame(self.nb)
@@ -2220,6 +2260,13 @@ if tk is not None:
             self.struct_value.set('')
             self.struct_hint.set('')
             self.btn_struct_apply.configure(state='disabled')
+            for slot in (self.crt_slot, self.nslbc_slot):
+                for iid in slot['tree'].get_children():
+                    slot['tree'].delete(iid)
+                for w in slot['frame'].winfo_children():
+                    w.destroy()
+                slot.update(vars={}, current=None, doc=None, items={})
+                slot['label'].set(slot['default'])
             self._set_readonly_text(self.data_summary, '')
             self.data_preview.delete('all')
             self.data_photo = None
@@ -2295,6 +2342,175 @@ if tk is not None:
             self.log('Repack the ROM to test it.')
             self.load_path(self.cur_path)
 
+        # ------------------------------------------ CRT / NSLBC structured editors
+        def _fill_editor(self, slot, doc, groups, values_for, children_for=None):
+            """Fill one of the dedicated Data-tab trees from a structured model."""
+            tree = slot['tree']
+            for iid in tree.get_children():
+                tree.delete(iid)
+            for w in slot['frame'].winfo_children():
+                w.destroy()
+            slot.update(vars={}, current=None, doc=doc, items={})
+            if doc is None:
+                return 0
+            total = 0
+            for gname, entries in groups:
+                gid = tree.insert('', 'end', text=gname,
+                                  values=('',) * len(tree['columns']))
+                tree.item(gid, open=True)
+                for entry in entries:
+                    iid = tree.insert(gid, 'end', text=entry['title'],
+                                      values=values_for(entry))
+                    slot['items'][iid] = entry
+                    total += 1
+                    if children_for:
+                        for child in children_for(doc, entry):
+                            cid = tree.insert(iid, 'end', text=child['title'],
+                                              values=values_for(child))
+                            slot['items'][cid] = child
+                            total += 1
+            return total
+
+        def _show_editor_entry(self, slot, entry, apply_cmd):
+            frame = slot['frame']
+            for w in frame.winfo_children():
+                w.destroy()
+            slot['vars'] = {}
+            ttk.Label(frame, text=entry['title'], font=('Segoe UI', 9, 'bold')).pack(
+                fill='x', pady=(0, 4))
+            editable = False
+            for f in entry['fields']:
+                row = ttk.Frame(frame)
+                row.pack(fill='x', pady=1)
+                ttk.Label(row, text=f['label'], width=20, anchor='w').pack(side='left')
+                if f['editable']:
+                    v = tk.StringVar(value=f['value'])
+                    box = ttk.Entry(row, textvariable=v)
+                    box.pack(side='left', fill='x', expand=True)
+                    slot['vars'][f['key']] = (v, f['value'])
+                    if f['hint']:
+                        ToolTip(box, f['hint'])
+                    editable = True
+                else:
+                    ttk.Label(row, text=f['value'], foreground='#606060').pack(
+                        side='left', fill='x', expand=True)
+                    if f['hint']:
+                        ToolTip(row, f['hint'])
+            if editable:
+                ttk.Button(frame, text='Apply and save', command=apply_cmd).pack(
+                    side='bottom', fill='x', pady=(8, 0))
+            else:
+                ttk.Label(frame, foreground='#606060',
+                          text='All fields of this item are view-only.').pack(
+                              side='bottom', fill='x', pady=(8, 0))
+
+        def _apply_editor(self, slot, title):
+            entry, doc = slot['current'], slot['doc']
+            if not entry or not doc:
+                return
+            changes = {k: v.get() for k, (v, old) in slot['vars'].items()
+                       if v.get() != old}
+            if not changes:
+                return messagebox.showinfo(title, 'No changes to apply.')
+            try:
+                new = doc.apply(entry, changes)
+            except Exception as e:
+                return messagebox.showerror(title, str(e))
+            desc = '\n'.join('  %s: %s' % (k, v) for k, v in changes.items())
+            extra = ''
+            if len(new) != len(self.data_raw):
+                extra = ('\n\nThe file grows by %d bytes (text appended at EOF). '
+                         'Repack handles files that grow.' % (len(new) - len(self.data_raw)))
+            if not messagebox.askyesno(
+                    title, 'Change %s?\n\n%s\n\nA copy of the original is kept in _backup.%s'
+                    % (entry['title'], desc, extra)):
+                return
+            try:
+                backup_file(self.work_var.get().strip(), self.cur_path)
+                with open(self.cur_path, 'wb') as f:
+                    f.write(new)
+            except Exception as e:
+                return messagebox.showerror(title, 'Could not save:\n%s' % e)
+            self.log('edited %s: %s' % (os.path.basename(self.cur_path), entry['title']))
+            self.log('Repack the ROM to test the change.')
+            self.load_path(self.cur_path)
+
+        def on_crt_select(self, _event=None):
+            sel = self.crt_slot['tree'].selection()
+            if not sel:
+                return
+            entry = self.crt_slot['items'].get(sel[0])
+            if entry:
+                self.crt_slot['current'] = entry
+                self._show_editor_entry(self.crt_slot, entry, self.apply_crt_edit)
+
+        def apply_crt_edit(self):
+            self._apply_editor(self.crt_slot, 'Edit CRT field')
+
+        def _fill_crt(self, path, raw):
+            slot = self.crt_slot
+            try:
+                doc = struct_editors.CrtDoc(path, raw)
+            except Exception as e:
+                slot['label'].set('Could not parse Templates.CRT: %s: %s'
+                                  % (type(e).__name__, e))
+                self._fill_editor(slot, None, (), None)
+                return False
+
+            def values(e):
+                g = e['gid']
+                if g == 'obj':
+                    return (e['fields'][1]['value'], '', e['fields'][3]['value'])
+                if g == 'ai':
+                    return (e['fields'][1]['value'], e['fields'][0]['value'],
+                            e['fields'][3]['value'])
+                if g == 'model':
+                    return ('', e['fields'][0]['value'], '')
+                return (e['fields'][0]['value'][:48], '', '')
+
+            n = self._fill_editor(slot, doc, doc.entries(), values)
+            slot['label'].set('Templates.CRT: %d editable item(s). Select one to change its '
+                              'name, hash, model or hint text.' % n)
+            return n > 0
+
+        def on_nslbc_select(self, _event=None):
+            sel = self.nslbc_slot['tree'].selection()
+            if not sel:
+                return
+            entry = self.nslbc_slot['items'].get(sel[0])
+            if entry:
+                self.nslbc_slot['current'] = entry
+                self._show_editor_entry(self.nslbc_slot, entry, self.apply_nslbc_edit)
+
+        def apply_nslbc_edit(self):
+            self._apply_editor(self.nslbc_slot, 'Edit script field')
+
+        def _fill_nslbc(self, path, raw):
+            slot = self.nslbc_slot
+            try:
+                doc = struct_editors.NslbcDoc(path, raw)
+            except Exception as e:
+                slot['label'].set('Could not parse Script.NSLBC: %s: %s'
+                                  % (type(e).__name__, e))
+                self._fill_editor(slot, None, (), None)
+                return False
+
+            def values(e):
+                g = e['gid']
+                if g == 'block':
+                    return (e['fields'][0]['value'], str(e['fields'][1]['value']),
+                            str(e['fields'][2]['value']))
+                if g == 'ins':
+                    return ('', '%04X' % e['pc'], str(len(e['fields']) - 1))
+                return ('', e['fields'][1]['value'], str(e['maxlen']))
+
+            n = self._fill_editor(slot, doc, doc.entries(), values,
+                                  children_for=lambda d, e: d.children(e))
+            slot['label'].set('%s: %d callback/instruction/string item(s). Edit a callback name, '
+                              'an operand or a string; edits stay in place.'
+                              % (os.path.basename(os.path.dirname(path)), n))
+            return n > 0
+
         def load_data(self, path):
             name = os.path.basename(path)
             try:
@@ -2323,7 +2539,14 @@ if tk is not None:
             self._draw_data_preview()
             self.show_data_hex(0)
             has_struct = self._fill_struct(path, raw)
-            if self.menu_images:
+            low = name.lower()
+            if low.endswith('.crt'):
+                self._fill_crt(path, raw)
+                self.data_nb.select(3)
+            elif low.endswith('.nslbc'):
+                self._fill_nslbc(path, raw)
+                self.data_nb.select(4)
+            elif self.menu_images:
                 self.data_nb.select(0)          # show the browsable image gallery
             else:
                 self.data_nb.select(2 if has_struct else (0 if ex.kind == 'image' else 1))

@@ -240,6 +240,36 @@ Data tab (.char, .plt, .ico, .crt, .nsbca, .nsbma, .nsbta, .nsbtp, .nslbc, .tex,
     00 FF 7A. The first edit of a file keeps the original in _backup; "Revert file to original"
     restores it. Repack the ROM to test a change.
 
+Structured editors (Data tab: "CRT templates" and "Script")
+  These two extra pages open automatically for Templates.CRT and for a level's Script.NSLBC.
+  They are tree views: pick a section, then an item, and the panel on the right shows its fields
+  with short tooltips. Edit the values and press "Apply and save"; a backup is kept and the file
+  is reloaded. All edits stay in place, so no offsets need rebuilding. Repack the ROM to test.
+
+  "CRT templates" (Templates.CRT):
+   - Object templates (74): edit the display name (it must fit the original byte slot exactly)
+     and/or the hash in hex. Renaming the text does not change the hash; Objects.LP looks the
+     template up by its java31 hash, so change that field separately if you want to redirect it.
+   - AI templates (95): edit the template hash (hex or a name). The resolved name and the
+     behaviour/animation/weapon fields are shown read-only.
+   - AI character models (95): edit each template's model name (e.g. GFT1, OddJob). Up to the
+     original slot length; the NUL terminator is preserved. This is the table the 3D viewer uses.
+   - Help Hint Panel text (19): edit a message in place. A longer message is appended at EOF and
+     the hint's pointer is redirected, the same safe method the 3D viewer uses. The file grows,
+     which Repack supports. Very long words without spaces can crash the DS text renderer.
+
+  "Script" (Levels/<level>/Script.NSLBC):
+   - Callback blocks (C): select one to rename its callback (a name is converted to its java31
+     hash, or enter 0x... hex). Only callbacks the game knows are dispatched, so be careful.
+   - Each block expands into its bytecode instructions. Select one to edit its typed operands:
+     hashes (name or hex), u32 numbers such as TIMER/ACTION_AT delays in milliseconds, and the
+     packed fog colour (enter "R G B" with each channel 0..31, or 0x1FRRGGBB). Opcode and block
+     offsets/lengths are read-only.
+   - Strings: edit debug/message strings. They must keep exactly the original byte length,
+     because bytecode stores offsets into this table.
+   Keep the byte-patch box for anything not exposed here. Do not reorder sections or change the
+   code/string size fields by hand; callback offsets are absolute into the code blob.
+
 Names (Names (.CHR) tab, CodeStrings.CHR)
   Every level folder has a CodeStrings.CHR next to Objects.LP. It is the level's name table:
   placements in Objects.LP store an id (h1) that indexes into it, so one name can be shared.
@@ -296,3 +326,10 @@ ARM code (ARM tab)
     Repack button does not touch them.
   See ../documentation/ARM_Decoding.md for the exact LZSS/footer format, verified
   round-trip tests and limitations (assembly-level only, no symbol names).
+
+3D viewer editing
+-----------------
+  The 3D level viewer can add/remove placements and patrol paths, link an
+  object to a path, edit every Objects.LP field and edit Help Hint Panel text.
+  See README_3D_VIEWER.txt for the user guide and
+  ../documentation/Viewer3D_Editing.md / CRT_Hint_Table.md for the file formats.
