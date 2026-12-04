@@ -245,6 +245,9 @@ Structured editors (Data tab: "CRT templates" and "Script")
   They are tree views: pick a section, then an item, and the panel on the right shows its fields
   with short tooltips. Edit the values and press "Apply and save"; a backup is kept and the file
   is reloaded. All edits stay in place, so no offsets need rebuilding. Repack the ROM to test.
+  The "Find:" box filters the tree as you type (item text, hashes and field values); press Enter
+  to jump to the first hit, or "Clear" to show everything. For example, type TIMER in the Script
+  page to find every timed event in the level.
 
   "CRT templates" (Templates.CRT):
    - Object templates (74): edit the display name (it must fit the original byte slot exactly)

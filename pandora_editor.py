@@ -535,6 +535,7 @@ if tk is not None:
             self.text_dirty = False
             self.data = None
             self.data_raw = b''
+            self._editor_restore = None    # (slot, entry key, Find text) across a reload
             self.data_hex_off = 0
             self.data_palette = None
             self.data_char_raw = None
@@ -1121,6 +1122,17 @@ if tk is not None:
                 bar.pack(fill='x')
                 label = tk.StringVar(value=hint)
                 ttk.Label(bar, textvariable=label).pack(side='left')
+                findbar = ttk.Frame(page)
+                findbar.pack(fill='x', pady=(2, 0))
+                ttk.Label(findbar, text='Find:').pack(side='left')
+                search = tk.StringVar()
+                box = ttk.Entry(findbar, textvariable=search, width=32)
+                box.pack(side='left', padx=(4, 2))
+                ttk.Button(findbar, text='Clear', width=7,
+                           command=lambda: search.set('')).pack(side='left')
+                match_var = tk.StringVar()
+                matches = ttk.Label(findbar, textvariable=match_var, foreground='#606060')
+                matches.pack(side='left', padx=8)
                 pan = ttk.PanedWindow(page, orient='horizontal')
                 pan.pack(fill='both', expand=True, pady=(4, 0))
                 left, right = ttk.Frame(pan), ttk.Frame(pan)
@@ -1138,19 +1150,26 @@ if tk is not None:
                 tsb.pack(side='right', fill='y')
                 frame = ttk.LabelFrame(right, text=' Selected item ', padding=6)
                 frame.pack(fill='both', expand=True)
-                return dict(page=page, label=label, tree=tree, frame=frame,
-                            default=hint, vars={}, current=None, doc=None, items={})
+                slot = dict(page=page, label=label, tree=tree, frame=frame,
+                            search=search, search_box=box, matches=match_var,
+                            default=hint, vars={}, current=None, doc=None, items={},
+                            groups=(), values_for=None, children_for=None, on_select=None)
+                search.trace_add('write', lambda *_a, s=slot: self.on_editor_search(s))
+                box.bind('<Return>', lambda _e, s=slot: self.editor_select_first(s))
+                return slot
 
             crt_hint = ('Open Templates.CRT to edit object/AI templates, AI character models '
                         'and Help Hint Panel text.')
             self.crt_slot = _make_editor_page(
                 'CRT templates', ('hash', 'model', 'index'), crt_hint, (120, 130, 70))
             self.crt_slot['tree'].bind('<<TreeviewSelect>>', self.on_crt_select)
+            self.crt_slot['on_select'] = self.on_crt_select
             nslbc_hint = ('Open a level\'s Script.NSLBC to edit callbacks, script instructions '
-                          'and their strings.')
+                          'and their strings. (Find can search opcodes such as TIMER.)')
             self.nslbc_slot = _make_editor_page(
                 'Script', ('hash', 'offset', 'length'), nslbc_hint, (110, 80, 70))
             self.nslbc_slot['tree'].bind('<<TreeviewSelect>>', self.on_nslbc_select)
+            self.nslbc_slot['on_select'] = self.on_nslbc_select
 
             # ---- names tab (CodeStrings.CHR)
             ct = ttk.Frame(self.nb)
@@ -1662,7 +1681,8 @@ if tk is not None:
             work = self.work_var.get().strip()
             return os.path.exists(backup_path(work, path)) if path else False
 
-        def load_path(self, path, tex_index=None):
+        def load_path(self, path, tex_index=None, editor_restore=None):
+            self._editor_restore = editor_restore
             low = path.lower()
             self.cur_path = path
             self.loaded = None
@@ -2260,12 +2280,17 @@ if tk is not None:
             self.struct_value.set('')
             self.struct_hint.set('')
             self.btn_struct_apply.configure(state='disabled')
+            restore = getattr(self, '_editor_restore', None)
             for slot in (self.crt_slot, self.nslbc_slot):
+                slot.update(vars={}, current=None, doc=None, items={},
+                            groups=(), values_for=None, children_for=None)
+                if not (restore and restore[0] is slot):
+                    slot['search'].set('')
                 for iid in slot['tree'].get_children():
                     slot['tree'].delete(iid)
                 for w in slot['frame'].winfo_children():
                     w.destroy()
-                slot.update(vars={}, current=None, doc=None, items={})
+                slot['matches'].set('')
                 slot['label'].set(slot['default'])
             self._set_readonly_text(self.data_summary, '')
             self.data_preview.delete('all')
@@ -2345,31 +2370,91 @@ if tk is not None:
         # ------------------------------------------ CRT / NSLBC structured editors
         def _fill_editor(self, slot, doc, groups, values_for, children_for=None):
             """Fill one of the dedicated Data-tab trees from a structured model."""
+            for w in slot['frame'].winfo_children():
+                w.destroy()
+            slot.update(vars={}, current=None, doc=doc, items={}, groups=groups,
+                        values_for=values_for, children_for=children_for)
+            return self._redraw_editor(slot)
+
+        def _redraw_editor(self, slot):
+            """Rebuild the tree, keeping only items matching the Find box."""
             tree = slot['tree']
             for iid in tree.get_children():
                 tree.delete(iid)
-            for w in slot['frame'].winfo_children():
-                w.destroy()
-            slot.update(vars={}, current=None, doc=doc, items={})
-            if doc is None:
+            slot.update(items={}, current=None)
+            doc = slot['doc']
+            if doc is None or not slot['groups']:
+                slot['matches'].set('')
                 return 0
+            q = slot['search'].get().strip().lower()
+            values_for, children_for = slot['values_for'], slot['children_for']
+
+            def matches(entry):
+                if not q:
+                    return True
+                bits = [entry['title']] + [str(f['value']) for f in entry['fields']]
+                bits += [str(v) for v in values_for(entry)]
+                return q in ' '.join(bits).lower()
+
             total = 0
-            for gname, entries in groups:
+            for gname, entries in slot['groups']:
+                group_all = bool(q) and q in gname.lower()
+                keep = []
+                for entry in entries:
+                    kids = list(children_for(doc, entry)) if children_for else []
+                    if group_all or matches(entry):
+                        keep.append((entry, kids))
+                    else:
+                        hit_kids = [c for c in kids if matches(c)]
+                        if hit_kids:
+                            keep.append((entry, hit_kids))
+                if not keep:
+                    continue
                 gid = tree.insert('', 'end', text=gname,
                                   values=('',) * len(tree['columns']))
                 tree.item(gid, open=True)
-                for entry in entries:
+                for entry, kids in keep:
                     iid = tree.insert(gid, 'end', text=entry['title'],
                                       values=values_for(entry))
                     slot['items'][iid] = entry
                     total += 1
-                    if children_for:
-                        for child in children_for(doc, entry):
-                            cid = tree.insert(iid, 'end', text=child['title'],
-                                              values=values_for(child))
-                            slot['items'][cid] = child
-                            total += 1
+                    for child in kids:
+                        cid = tree.insert(iid, 'end', text=child['title'],
+                                          values=values_for(child))
+                        slot['items'][cid] = child
+                        total += 1
+            slot['matches'].set('%d match(es)' % total if q else '')
             return total
+
+        def on_editor_search(self, slot):
+            """Live Find: filter the tree and jump to the first hit."""
+            if not hasattr(self, 'crt_slot'):
+                return
+            self._redraw_editor(slot)
+            if slot['search'].get().strip():
+                self.editor_select_first(slot)
+
+        def editor_select_first(self, slot):
+            """Enter in the Find box selects the first result so it can be edited."""
+            for iid in slot['tree'].get_children():
+                for child in slot['tree'].get_children(iid):
+                    target = child
+                    # Prefer a leaf (instruction/string) over its parent block.
+                    leaves = slot['tree'].get_children(child)
+                    if leaves:
+                        target = leaves[0]
+                    slot['tree'].selection_set(target)
+                    slot['tree'].focus(target)
+                    slot['tree'].see(target)
+                    if slot['on_select']:
+                        slot['on_select']()
+                    return
+                if slot['tree'].get_children(iid):
+                    continue
+                slot['tree'].selection_set(iid)
+                if slot['on_select']:
+                    slot['on_select']()
+                return
 
         def _show_editor_entry(self, slot, entry, apply_cmd):
             frame = slot['frame']
@@ -2433,7 +2518,44 @@ if tk is not None:
                 return messagebox.showerror(title, 'Could not save:\n%s' % e)
             self.log('edited %s: %s' % (os.path.basename(self.cur_path), entry['title']))
             self.log('Repack the ROM to test the change.')
-            self.load_path(self.cur_path)
+            key = self._editor_entry_key(entry)
+            self.load_path(self.cur_path,
+                           editor_restore=(slot, key, slot['search'].get()))
+
+        def _editor_entry_key(self, entry):
+            """Stable identity across a reload (tree item ids are recreated)."""
+            if entry['gid'] == 'ins':
+                return ('ins', entry['block'], entry['index'])
+            return (entry['gid'], entry['index'])
+
+        def _restore_editor_selection(self):
+            restore = getattr(self, '_editor_restore', None)
+            if not restore:
+                return
+            slot, key, query = restore
+            tree = slot['tree']
+            if slot['search'].get() != query:
+                slot['search'].set(query)
+                self._redraw_editor(slot)
+
+            def find(parent):
+                for iid in tree.get_children(parent):
+                    entry = slot['items'].get(iid)
+                    if entry and self._editor_entry_key(entry) == key:
+                        return iid
+                    hit = find(iid)
+                    if hit:
+                        return hit
+                return None
+
+            iid = find('')
+            if iid:
+                tree.selection_set(iid)
+                tree.focus(iid)
+                tree.see(iid)
+                if slot['on_select']:
+                    slot['on_select']()
+            self._editor_restore = None
 
         def on_crt_select(self, _event=None):
             sel = self.crt_slot['tree'].selection()
@@ -2543,9 +2665,11 @@ if tk is not None:
             if low.endswith('.crt'):
                 self._fill_crt(path, raw)
                 self.data_nb.select(3)
+                self._restore_editor_selection()
             elif low.endswith('.nslbc'):
                 self._fill_nslbc(path, raw)
                 self.data_nb.select(4)
+                self._restore_editor_selection()
             elif self.menu_images:
                 self.data_nb.select(0)          # show the browsable image gallery
             else:
@@ -2555,7 +2679,13 @@ if tk is not None:
 
         def reload_data(self):
             if self.cur_path and self.data:
-                self.load_path(self.cur_path)
+                restore = None
+                for slot in (self.crt_slot, self.nslbc_slot):
+                    if slot['current']:
+                        restore = (slot, self._editor_entry_key(slot['current']),
+                                   slot['search'].get())
+                        break
+                self.load_path(self.cur_path, editor_restore=restore)
 
         def _update_swatches(self):
             for i, b in enumerate(self.data_swatches):
