@@ -5,6 +5,7 @@ to the end of the ROM and the FAT is updated. Header CRC and ROM size are fixed 
 usage: nds_repack.py <original.nds> <extracted_dir> <out.nds>"""
 import sys, os, struct
 from nds_unpack import read_nds
+import level_order as levelmod
 
 def crc16(data, crc=0xFFFF):
     for b in data:
@@ -13,7 +14,7 @@ def crc16(data, crc=0xFFFF):
             crc = (crc >> 1) ^ 0xA001 if crc & 1 else crc >> 1
     return crc
 
-def repack(orig, folder, out, log=print):
+def repack(orig, folder, out, log=print, level_order=None):
     d, fat, files = read_nds(orig)
     rom = bytearray(d)
     fat_off = struct.unpack('<I', d[0x48:0x4c])[0]
@@ -42,6 +43,10 @@ def repack(orig, folder, out, log=print):
             rom += new
             end = ne; moved += 1
         struct.pack_into('<II', rom, fat_off + fid * 8, ns, ne)
+    # Optional level reorder: patch the FNT child records in place.
+    # Files stay in their original FAT slots; only the directory order changes.
+    if level_order:
+        levelmod.apply_arm(rom, level_order, log=log)
     # header fix-ups
     total = (len(rom) + 3) & ~3
     rom += b'\xFF' * (total - len(rom))

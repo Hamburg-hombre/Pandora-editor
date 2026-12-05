@@ -66,7 +66,7 @@ def lzss_decompress(comp, start, footer_end, out_size):
         if flags & 0x80:                       # back-reference
             b1 = comp[p - 1]; p -= 1
             b2 = comp[p - 1]; p -= 1
-            off = (((b1 << 8) | b2) & ~0xF000) + 2
+            off = (((b1 << 8) | b2) & ~0xF000) + 3
             ip = b1 + 0x30
             while ip >= 0x10 and w > 0:
                 w -= 1
@@ -98,7 +98,10 @@ def lzss_compress(data, chain_depth=32):
                 ln = 0
                 # decoder copies with decreasing indices: output w-ln comes
                 # from (w-ln)+off = cand-ln.
-                while (ln < 18 and w - ln >= 0 and cand - ln >= 0
+                # Keep the copy source out of the bytes being written: an
+                # overlapping back-reference would decode differently from
+                # the source data and silently corrupt the binary.
+                while (ln < 18 and ln < off and w - ln >= 0 and cand - ln >= 0
                        and data[cand - ln] == data[w - ln]):
                     ln += 1
                 if ln > best_len:
@@ -107,8 +110,8 @@ def lzss_compress(data, chain_depth=32):
                         break
             cand = chain.get(cand)
         if best_len >= 3:
-            val = ((best_len - 3) << 4) | (((best_off - 2) >> 8) & 0x0F)
-            b2 = (best_off - 2) & 0xFF
+            val = ((best_len - 3) << 4) | (((best_off - 3) >> 8) & 0x0F)
+            b2 = (best_off - 3) & 0xFF
             tokens.append(('R', val, b2))
             for q in range(w, w - best_len, -1):
                 k = data[q:q + 3]
@@ -286,12 +289,58 @@ def disassemble(image, max_lines=None):
     return '\n'.join(lines)
 
 
+# ---------------------------------------------------------------- level table
+# The game keeps its level list as 24 fixed 48-byte records in the ARM9 image.
+# Record 0 is the level a new game starts on; each record starts with a pointer
+# to a NUL-terminated "/levels/<folder>" path.  Reordering the records changes
+# campaign order (the NitroFS directory order is NOT used for this).
+LEVEL_TABLE_OFF = 0x4E2D0
+LEVEL_STRIDE = 0x30
+LEVEL_COUNT = 24
+
+
+def read_level_order(image):
+    """Folder names from the ARM9 level table, in game order."""
+    out = []
+    for i in range(LEVEL_COUNT):
+        off = LEVEL_TABLE_OFF + LEVEL_STRIDE * i
+        ptr = struct.unpack_from('<I', image.data, off)[0]
+        so = ptr - image.base
+        if not (0 <= so < len(image.data)):
+            break
+        end = image.data.find(b'\x00', so)
+        if end < 0:
+            break
+        path = bytes(image.data[so:end]).decode('latin-1')
+        name = re.sub(r'^.*/levels/', '', path, flags=re.I)
+        if not name:
+            break
+        out.append(name)
+    return out
+
+
+def apply_level_order(image, order):
+    """Rewrite the 48-byte level records into `order` (in place)."""
+    current = read_level_order(image)
+    if len(order) != len(current) or set(order) != set(current):
+        raise ArmError('the new order must list every level exactly once')
+    recs = {n: bytes(image.data[LEVEL_TABLE_OFF + LEVEL_STRIDE * i:
+                               LEVEL_TABLE_OFF + LEVEL_STRIDE * (i + 1)])
+            for i, n in enumerate(current)}
+    blob = b''.join(recs[n] for n in order)
+    image.data[LEVEL_TABLE_OFF:LEVEL_TABLE_OFF + len(blob)] = blob
+    return image
+
+
 # ------------------------------------------------------------------ repack
-def repack_with_arm(rom, work, out, log=print):
+def repack_with_arm(rom, work, out, log=print, level_order=None):
     """Repack a ROM after ARM edits: patch the ARM binaries in the ROM image."""
     from nds_repack import crc16, repack as nds_repack
 
     images = load(work)
+    if level_order and 'arm9' in images:
+        apply_level_order(images['arm9'], level_order)
+        log('reordered the ARM9 level table')
     # First let the normal repacker rebuild the filesystem, then patch ARM bytes
     # into that output (ARM binaries are not part of the FAT).
     nds_repack(rom, work, out, log=lambda *a: None)

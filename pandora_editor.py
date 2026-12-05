@@ -53,7 +53,7 @@ except ImportError:          # headless use (tests); main() explains the problem
 
 try:
     from nitro import *          # noqa
-    import nds_unpack, nds_repack, export_models, collision
+    import nds_unpack, nds_repack, export_models, collision, level_order
     import arm_tools as armtools
     import objects_lp as lpmod
     import extra_files
@@ -601,6 +601,8 @@ if tk is not None:
             left = ttk.Frame(body)
             body.add(left, weight=1)
             self.browse_mode = tk.StringVar(value='simple')
+            self.level_order = []          # Simple-mode order; written to the ROM on Repack
+            self.level_order_base = []     # the order in the original ROM
             modebar = ttk.Frame(left)
             modebar.pack(fill='x', pady=(0, 3))
             for mode, label in (('simple', 'Simple'), ('advanced', 'Advanced')):
@@ -610,6 +612,20 @@ if tk is not None:
                                offrelief='raised', overrelief='raised',
                                selectcolor='#c8d8ee', font=('Segoe UI', 9)).pack(
                     side='left', padx=(0, 4))
+            self.btn_level_up = ttk.Button(modebar, text='▲', width=2,
+                                           command=lambda: self.move_level(-1), state='disabled')
+            self.btn_level_up.pack(side='left', padx=(0, 2))
+            self.btn_level_down = ttk.Button(modebar, text='▼', width=2,
+                                             command=lambda: self.move_level(1), state='disabled')
+            self.btn_level_down.pack(side='left', padx=(0, 2))
+            self.btn_level_reset = ttk.Button(modebar, text='Reset order',
+                                              command=self.reset_level_order, state='disabled')
+            self.btn_level_reset.pack(side='left')
+            ToolTip(self.btn_level_up,
+                    'Move the selected level earlier in the game\'s level table (ARM9).')
+            ToolTip(self.btn_level_down,
+                    'Move the selected level later in the game\'s level table (ARM9).')
+            ToolTip(self.btn_level_reset, 'Restore the original ROM order.')
             self.filter_var = tk.StringVar()
             self.filter_var.trace_add('write', lambda *a: self.fill_tree())
             ttk.Entry(left, textvariable=self.filter_var).pack(fill='x')
@@ -1477,6 +1493,11 @@ if tk is not None:
             self.arm_show()
 
         def arm_repack(self):
+            return messagebox.showerror(
+                'ARM',
+                'Writing edited ARM binaries is disabled: this ROM rejects our recompressed '
+                'ARM9 stream (the game white-screens). Level order changes are written safely '
+                'by the normal Repack button, which patches the compressed stream in place.')
             work = self.work_var.get().strip()
             rom = self.rom_var.get().strip()
             if not work or not rom or not os.path.isfile(rom):
@@ -1548,11 +1569,14 @@ if tk is not None:
                 self.rom_var.set(p)
                 if not self.work_var.get():
                     self.work_var.set(os.path.join(os.path.dirname(p), 'rogue_agent_extracted'))
+                self.load_level_order()
+                self.fill_tree()
 
         def pick_work(self):
             p = filedialog.askdirectory(title='Select work folder (unpacked files)')
             if p:
                 self.work_var.set(p)
+                self.load_level_order()
                 self.fill_tree()
 
         def do_unpack(self):
@@ -1567,7 +1591,8 @@ if tk is not None:
                     return
             self.log('Unpacking %s …' % rom)
             self.run_job(lambda: nds_unpack.unpack(rom, out, self.log),
-                         after=lambda: (self.fill_tree(), self.arm_reload(show=False)))
+                         after=lambda: (self.load_level_order(), self.fill_tree(),
+                                        self.arm_reload(show=False)))
 
         def do_repack(self):
             rom, work = self.rom_var.get().strip(), self.work_var.get().strip()
@@ -1580,8 +1605,13 @@ if tk is not None:
                 return
             if os.path.abspath(out) == os.path.abspath(rom):
                 return messagebox.showerror('Repack', 'Choose a different file name than the original ROM.')
+            order = None
+            if self.level_order and self.level_order != self.level_order_base:
+                order = list(self.level_order)
+                self.log('Repack will rewrite the ARM9 level table with the new order.')
             self.log('Repacking …')
-            self.run_job(lambda: nds_repack.repack(rom, work, out, self.log))
+            self.run_job(lambda: nds_repack.repack(rom, work, out, self.log,
+                                                   level_order=order))
 
         # ---------------------------------------------------------------- tree
         def set_browse_mode(self):
@@ -1590,6 +1620,111 @@ if tk is not None:
             self.filter_hint.set('filter level names (e.g. uplink)' if simple
                                  else 'filter files (.nsbmd, .nslbc, .nsbca, .tex, barrel, ...)')
             self.fill_tree()
+            self._update_level_buttons()
+
+        def _level_order_file(self):
+            return os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                'viewer3d_data', '_level_order.json')
+
+        def save_level_order(self):
+            """Remember the chosen order so it survives closing the editor."""
+            import json
+            rom = self.rom_var.get().strip()
+            if not rom or not self.level_order:
+                return
+            try:
+                path = self._level_order_file()
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                with open(path, 'w', encoding='utf-8') as f:
+                    json.dump({'rom': os.path.abspath(rom),
+                               'order': self.level_order}, f, indent=2)
+            except Exception as e:
+                self.log('could not save the level order: %s' % e)
+
+        def load_level_order(self):
+            """Read the game's order from the ARM9 level table, then any saved order."""
+            import json
+            rom = self.rom_var.get().strip()
+            self.level_order_base = []
+            work = self.work_var.get().strip()
+            if os.path.isdir(work):
+                try:
+                    images = armtools.load(work)
+                    if 'arm9' in images:
+                        self.level_order_base = armtools.read_level_order(images['arm9'])
+                except Exception as e:
+                    self.log('could not read the ARM9 level table: %s' % e)
+            if not self.level_order_base and os.path.isfile(rom):
+                try:
+                    self.level_order_base = level_order.read(rom)
+                except Exception as e:
+                    self.log('could not read the ROM directory order: %s' % e)
+            if not self.level_order_base:
+                lv = os.path.join(self.work_var.get().strip(), 'Levels')
+                try:
+                    self.level_order_base = sorted(
+                        d for d in os.listdir(lv) if os.path.isdir(os.path.join(lv, d)))
+                except OSError:
+                    pass
+            self.level_order = list(self.level_order_base)
+            try:
+                saved = json.load(open(self._level_order_file(), encoding='utf-8'))
+                if (os.path.abspath(rom) == saved.get('rom') and
+                        set(saved.get('order') or ()) == set(self.level_order)):
+                    self.level_order = list(saved['order'])
+            except Exception:
+                pass
+            self._update_level_buttons()
+
+        def _update_level_buttons(self):
+            simple = self.browse_mode.get() == 'simple'
+            sel = self.tree.selection()
+            name = self.tree.item(sel[0], 'text') if sel else ''
+            idx = next((i for i, n in enumerate(self.level_order)
+                        if n.lower() == name.lower()), -1)
+            self.btn_level_up.configure(
+                state='normal' if simple and idx > 0 else 'disabled')
+            self.btn_level_down.configure(
+                state='normal' if simple and 0 <= idx < len(self.level_order) - 1 else 'disabled')
+            self.btn_level_reset.configure(
+                state='normal' if simple and self.level_order != self.level_order_base else 'disabled')
+
+        def reset_level_order(self):
+            self.level_order = list(self.level_order_base)
+            self.save_level_order()
+            self.fill_tree()
+            self.log('level order reset to the original ROM order. Repack to apply.')
+            self._update_level_buttons()
+
+        def move_level(self, delta):
+            """Swap the selected level with its neighbour in Simple mode."""
+            if self.browse_mode.get() != 'simple':
+                return
+            sel = self.tree.selection()
+            if not sel:
+                return
+            name = self.tree.item(sel[0], 'text')
+            idxs = [k for k, n in enumerate(self.level_order)
+                    if n.lower() == name.lower()]
+            if not idxs or any(not (0 <= k + delta < len(self.level_order)) for k in idxs):
+                return
+            # Some maps appear twice in the table (multiplayer + VR); move all
+            # their records together.  Iterate away from the direction of travel.
+            for i in (idxs if delta < 0 else idxs[::-1]):
+                j = i + delta
+                self.level_order[i], self.level_order[j] = self.level_order[j], self.level_order[i]
+            i = idxs[0]
+            self.fill_tree()
+            for iid in self.tree.get_children():
+                if self.tree.item(iid, 'text') == name:
+                    self.tree.selection_set(iid)
+                    self.tree.see(iid)
+                    break
+            self.save_level_order()
+            self.log('level %s moved to position %d/%d in the game\'s level table. '
+                     'Repack to write the change into ARM9.' % (name, j + 1, len(self.level_order)))
+            self.info.set('Level table changed - Repack the ROM to apply it.')
+            self._update_level_buttons()
 
         def _fill_level_list(self, root, flt):
             """Simple mode: show only the folder names under <work folder>/Levels."""
@@ -1598,7 +1733,14 @@ if tk is not None:
                 self.info.set('No Levels folder in %s  -  switch to Advanced to browse the files.'
                               % root)
                 return
-            names = sorted(d for d in os.listdir(lv) if os.path.isdir(os.path.join(lv, d)))
+            actual = [d for d in os.listdir(lv) if os.path.isdir(os.path.join(lv, d))]
+            by_lower = {d.lower(): d for d in actual}
+            names = []
+            for n in self.level_order:
+                actual_name = by_lower.get(n.lower())
+                if actual_name and actual_name not in names:
+                    names.append(actual_name)
+            names += [d for d in sorted(actual) if d not in names]
             shown = [d for d in names if not flt or flt in d.lower()]
             for d in shown:
                 self.tree.insert('', 'end', text=d)
@@ -1658,6 +1800,7 @@ if tk is not None:
                 self.log('opening %s in the 3D viewer' % name)
 
         def on_select(self, _e=None):
+            self._update_level_buttons()
             sel = self.tree.selection()
             if not sel or sel[0] not in self.tree_paths:
                 return

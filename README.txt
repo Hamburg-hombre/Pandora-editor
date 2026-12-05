@@ -14,6 +14,13 @@ Workflow
     <work folder>/Levels (1_0_FortKnox, MP_Funhouse, ...). Picking a name only highlights it for
     now; press "Advanced" to get the full file tree and open the files inside a level.
   - The filter box narrows whatever list is showing (level names in Simple, file names in Advanced).
+   - Simple mode also has ▲ / ▼ buttons to move the selected level earlier/later and "Reset order".
+     This reorders the game's own level table in ARM9 (24 records at ARM9+0x4E2D0, each holding a
+     pointer to a "/levels/<folder>" path); the first record is the level a new game starts on.
+     The chosen order is remembered between sessions. Repack writes it into ARM9 by patching the
+     compressed stream in place (two bytes for the Fort Knox/Hong Kong swap), so the ROM still
+     boots. Only swaps that can be made without disturbing other ARM9 bytes are allowed; if a
+     pair cannot be patched safely the repack is refused with an error. Test in an emulator.
   - The progress bar and log box stay pinned to the bottom of the window; if the window is short,
     the file list and the tabs get shorter instead of the log disappearing.
   - The small ↻ button on a tab's toolbar reloads that file from disk; hover it for a tooltip.
