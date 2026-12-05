@@ -497,7 +497,7 @@ if tk is not None:
 
     class AddLevelDialog(tk.Toplevel):
         """Ask for a template level (dropdown) and a new folder name."""
-        def __init__(self, parent, names):
+        def __init__(self, parent, names, default_name='9_0_NewLevel'):
             super().__init__(parent)
             self.title('Add level')
             self.transient(parent)
@@ -510,7 +510,7 @@ if tk is not None:
             self.template.current(0)
             self.template.grid(row=0, column=1, padx=(8, 0), pady=4)
             ttk.Label(f, text='Name for the new level:').grid(row=1, column=0, sticky='w')
-            self.name = tk.StringVar(value='9_0_NewLevel')
+            self.name = tk.StringVar(value=default_name)
             ttk.Entry(f, textvariable=self.name, width=28).grid(
                 row=1, column=1, padx=(8, 0), pady=4)
             bar = ttk.Frame(f)
@@ -1742,8 +1742,11 @@ if tk is not None:
             self.btn_level_reset.configure(
                 state='normal' if simple and self.level_order != self.level_order_base else 'disabled')
             self.btn_level_add.configure(state='normal' if simple else 'disabled')
+            work = self.work_var.get().strip()
+            can_remove = bool(name and os.path.isdir(
+                os.path.join(work, 'Levels', name)))
             self.btn_level_del.configure(
-                state='normal' if simple and idx >= 0 else 'disabled')
+                state='normal' if simple and can_remove else 'disabled')
 
         def reset_level_order(self):
             self.level_order = list(self.level_order_base)
@@ -1763,7 +1766,10 @@ if tk is not None:
             names = sorted(d for d in os.listdir(lv) if os.path.isdir(os.path.join(lv, d)))
             if not names:
                 return messagebox.showerror('Add level', 'There are no levels to copy.')
-            dlg = AddLevelDialog(self, names)
+            i = 9
+            while '%d_0_NewLevel' % i in names:
+                i += 1
+            dlg = AddLevelDialog(self, names, default_name='%d_0_NewLevel' % i)
             if not dlg.result:
                 return
             template, name = dlg.result
@@ -1826,7 +1832,13 @@ if tk is not None:
             name = self.tree.item(sel[0], 'text')
             idxs = [k for k, n in enumerate(self.level_order)
                     if n.lower() == name.lower()]
-            if not idxs or any(not (0 <= k + delta < len(self.level_order)) for k in idxs):
+            if not idxs:
+                return messagebox.showinfo(
+                    'Move level',
+                    '%s is not in the game\'s level table, so it cannot be moved in the '
+                    'in-game order. Only the 24 levels in the ARM9 table can be reordered.'
+                    % name, parent=self)
+            if any(not (0 <= k + delta < len(self.level_order)) for k in idxs):
                 return
             # Some maps appear twice in the table (multiplayer + VR); move all
             # their records together.  Iterate away from the direction of travel.
