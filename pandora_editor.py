@@ -7,7 +7,7 @@ Windows/macOS (Linux: sudo apt install python3-tk).
 Keep this file in the same folder as nitro.py, scene.py, nitro_write.py, nds_unpack.py,
 nds_repack.py, export_models.py, collision.py, objects_lp.py and extra_files.py.
 """
-import os, sys, math, threading, queue, traceback, subprocess, platform
+import os, sys, math, threading, queue, traceback, subprocess, platform, shutil
 
 LOGFILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'pandora_editor_error.log')
 
@@ -621,6 +621,12 @@ if tk is not None:
             self.btn_level_reset = ttk.Button(modebar, text='Reset order',
                                               command=self.reset_level_order, state='disabled')
             self.btn_level_reset.pack(side='left')
+            self.btn_level_add = ttk.Button(modebar, text='Add level…',
+                                            command=self.add_level, state='disabled')
+            self.btn_level_add.pack(side='left', padx=(6, 2))
+            self.btn_level_del = ttk.Button(modebar, text='Remove level',
+                                            command=self.remove_level, state='disabled')
+            self.btn_level_del.pack(side='left')
             ToolTip(self.btn_level_up,
                     'Move the selected level earlier in the game\'s level table (ARM9).')
             ToolTip(self.btn_level_down,
@@ -1610,8 +1616,8 @@ if tk is not None:
                 order = list(self.level_order)
                 self.log('Repack will rewrite the ARM9 level table with the new order.')
             self.log('Repacking …')
-            self.run_job(lambda: nds_repack.repack(rom, work, out, self.log,
-                                                   level_order=order))
+            self.run_job(lambda: nds_repack.repack_ex(rom, work, out, self.log,
+                                                      level_order=order))
 
         # ---------------------------------------------------------------- tree
         def set_browse_mode(self):
@@ -1688,6 +1694,9 @@ if tk is not None:
                 state='normal' if simple and 0 <= idx < len(self.level_order) - 1 else 'disabled')
             self.btn_level_reset.configure(
                 state='normal' if simple and self.level_order != self.level_order_base else 'disabled')
+            self.btn_level_add.configure(state='normal' if simple else 'disabled')
+            self.btn_level_del.configure(
+                state='normal' if simple and idx >= 0 else 'disabled')
 
         def reset_level_order(self):
             self.level_order = list(self.level_order_base)
@@ -1695,6 +1704,69 @@ if tk is not None:
             self.fill_tree()
             self.log('level order reset to the original ROM order. Repack to apply.')
             self._update_level_buttons()
+
+        def add_level(self):
+            """Copy an existing level folder to a new name in the work folder."""
+            if self.browse_mode.get() != 'simple':
+                return
+            work = self.work_var.get().strip()
+            lv = os.path.join(work, 'Levels')
+            if not os.path.isdir(lv):
+                return messagebox.showerror('Add level', 'No Levels folder in the work folder.')
+            names = sorted(d for d in os.listdir(lv) if os.path.isdir(os.path.join(lv, d)))
+            template = simpledialog.askstring('Add level', 'Copy which level?\n' +
+                                              ', '.join(names), parent=self)
+            if not template or template not in names:
+                return
+            name = simpledialog.askstring('Add level', 'Name for the new level folder:', parent=self)
+            if not name:
+                return
+            if name in names or os.sep in name or '/' in name or name in ('.', '..'):
+                return messagebox.showerror('Add level', 'That folder name is not available.')
+            try:
+                shutil.copytree(os.path.join(lv, template), os.path.join(lv, name))
+            except Exception as e:
+                return messagebox.showerror('Add level', 'Could not copy the level:\n%s' % e)
+            self.log('copied level %s -> %s. Repack to add its files to the ROM.'
+                     % (template, name))
+            messagebox.showinfo(
+                'Add level',
+                'The folder and its files were added. Repack writes them into the ROM.\n\n'
+                'The game cannot load the new level yet: the ARM9 level table still '
+                'points only at the original folders.')
+            self.fill_tree()
+
+        def remove_level(self):
+            """Move a level folder out of the work folder (kept under _backup)."""
+            if self.browse_mode.get() != 'simple':
+                return
+            sel = self.tree.selection()
+            if not sel:
+                return
+            name = self.tree.item(sel[0], 'text')
+            work = self.work_var.get().strip()
+            src = os.path.join(work, 'Levels', name)
+            if not os.path.isdir(src):
+                return
+            if not messagebox.askyesno('Remove level',
+                                       'Remove %s from the work folder? Its files are moved '
+                                       'to _backup/Levels/%s.' % (name, name)):
+                return
+            dst = os.path.join(work, '_backup', 'Levels', name)
+            try:
+                os.makedirs(os.path.dirname(dst), exist_ok=True)
+                if os.path.isdir(dst):
+                    shutil.rmtree(dst)
+                shutil.move(src, dst)
+            except Exception as e:
+                return messagebox.showerror('Remove level', 'Could not remove it:\n%s' % e)
+            self.log('removed level folder %s (backup kept). Repack to rebuild the ROM.' % name)
+            messagebox.showinfo(
+                'Remove level',
+                'The folder was removed from the work folder. Repack rebuilds the ROM '
+                'filesystem without it. The ARM9 level table still references it, so '
+                'you should point that slot at another level with the order buttons.')
+            self.fill_tree()
 
         def move_level(self, delta):
             """Swap the selected level with its neighbour in Simple mode."""

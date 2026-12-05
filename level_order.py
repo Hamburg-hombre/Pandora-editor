@@ -87,6 +87,15 @@ class _Image:
         self.base = base
 
 
+# Path strings that exist in ARM9 but are not used by any level-table record.
+# A new folder whose name matches one of these can be added without recompressing
+# ARM9: a record is simply repointed at the existing string.
+EXTRA_PATHS = {
+    'Geist': 0x4DA63,          # "/Levels/Geist"
+    'SPAWN_Virtual': 0x4B31F,  # "/LEVELS/SPAWN_Virtual"
+}
+
+
 def apply_arm(rom, order, log=print):
     """Patch the ARM9 level-table pointers in a bytearray ROM, in place."""
     d = bytes(rom)
@@ -95,12 +104,19 @@ def apply_arm(rom, order, log=print):
     decoded, origin = _stream_map(raw)
     img = _Image(decoded, arm_tools.ARM9_BODY_BASE)
     current = arm_tools.read_level_order(img)
-    if len(order) != len(current) or set(str(x) for x in order) != set(current):
-        raise LevelOrderError('the new order must list every level exactly once')
+    if len(order) != len(current):
+        raise LevelOrderError('the new order must have exactly %d entries' % len(current))
+    allowed = set(current) | set(EXTRA_PATHS)
+    if set(str(x) for x in order) - allowed:
+        raise LevelOrderError('unknown level name(s): %s'
+                              % ', '.join(sorted(set(str(x) for x in order) - allowed)))
 
     recs = [arm_tools.LEVEL_TABLE_OFF + arm_tools.LEVEL_STRIDE * i
             for i in range(len(current))]
     pointers = {name: decoded[off:off + 4] for name, off in zip(current, recs)}
+    for name, off in EXTRA_PATHS.items():
+        target = arm_tools.ARM9_BODY_BASE + off
+        pointers.setdefault(name, struct.pack('<I', target))
     desired = bytearray(decoded)
     for i, name in enumerate(order):
         desired[recs[i]:recs[i] + 4] = pointers[str(name)]

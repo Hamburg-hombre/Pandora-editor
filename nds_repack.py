@@ -14,17 +14,17 @@ def crc16(data, crc=0xFFFF):
             crc = (crc >> 1) ^ 0xA001 if crc & 1 else crc >> 1
     return crc
 
-def repack(orig, folder, out, log=print, level_order=None):
-    d, fat, files = read_nds(orig)
-    rom = bytearray(d)
+def _patch_existing(rom, d, fat, files, folder, log=print):
+    """Patch changed files into their original slots; return (changed, moved, end)."""
     fat_off = struct.unpack('<I', d[0x48:0x4c])[0]
-    # slot end for each file = start of the next thing in the ROM
     starts = sorted(set(s for s, e in fat) | {len(d)})
     end = len(rom)
     changed = moved = 0
     for name, fid in sorted(files.items(), key=lambda kv: kv[1]):
         s, e = fat[fid]
         p = os.path.join(folder, name)
+        if not os.path.isfile(p):
+            continue                      # removed in a filesystem rebuild
         new = open(p, 'rb').read()
         if new == d[s:e]:
             continue
@@ -43,8 +43,14 @@ def repack(orig, folder, out, log=print, level_order=None):
             rom += new
             end = ne; moved += 1
         struct.pack_into('<II', rom, fat_off + fid * 8, ns, ne)
-    # Optional level reorder: patch the FNT child records in place.
-    # Files stay in their original FAT slots; only the directory order changes.
+    return changed, moved, end
+
+
+def repack(orig, folder, out, log=print, level_order=None):
+    d, fat, files = read_nds(orig)
+    rom = bytearray(d)
+    changed, moved, end = _patch_existing(rom, d, fat, files, folder, log=log)
+    # Optional level reorder: patch the ARM9 level table in place.
     if level_order:
         levelmod.apply_arm(rom, level_order, log=log)
     # header fix-ups
@@ -59,6 +65,29 @@ def repack(orig, folder, out, log=print, level_order=None):
     struct.pack_into('<H', rom, 0x15E, crc16(bytes(rom[:0x15E])))
     open(out, 'wb').write(rom)
     log('%d files changed (%d appended), %d bytes written to %s' % (changed, moved, len(rom), out))
+
+def repack_ex(orig, folder, out, log=print, level_order=None):
+    """Repack, rebuilding NitroFS if files/folders were added or removed."""
+    d, fat, files = read_nds(orig)
+    work = set()
+    for base, ds, fs in os.walk(folder):
+        ds[:] = [x for x in ds if x != '_backup']
+        for name in fs:
+            if name.startswith('_arm'):
+                continue
+            rel = os.path.relpath(os.path.join(base, name), folder).replace('\\', '/')
+            work.add(rel)
+    if work == set(files):
+        return repack(orig, folder, out, log=log, level_order=level_order)
+    import nds_fs
+    result = nds_fs.rebuild(orig, folder, out, log=log)
+    if level_order:
+        rom = bytearray(open(out, 'rb').read())
+        levelmod.apply_arm(rom, level_order, log=log)
+        struct.pack_into('<H', rom, 0x15E, crc16(bytes(rom[:0x15E])))
+        open(out, 'wb').write(rom)
+    return result
+
 
 if __name__ == '__main__':
     repack(*sys.argv[1:4])
