@@ -495,6 +495,37 @@ if tk is not None:
             self.result = (self.mode.get(), off)
             self.destroy()
 
+    class AddLevelDialog(tk.Toplevel):
+        """Ask for a template level (dropdown) and a new folder name."""
+        def __init__(self, parent, names):
+            super().__init__(parent)
+            self.title('Add level')
+            self.transient(parent)
+            self.resizable(False, False)
+            self.result = None
+            f = ttk.Frame(self, padding=12)
+            f.pack(fill='both', expand=True)
+            ttk.Label(f, text='Copy which level?').grid(row=0, column=0, sticky='w')
+            self.template = ttk.Combobox(f, values=names, state='readonly', width=28)
+            self.template.current(0)
+            self.template.grid(row=0, column=1, padx=(8, 0), pady=4)
+            ttk.Label(f, text='Name for the new level:').grid(row=1, column=0, sticky='w')
+            self.name = tk.StringVar(value='9_0_NewLevel')
+            ttk.Entry(f, textvariable=self.name, width=28).grid(
+                row=1, column=1, padx=(8, 0), pady=4)
+            bar = ttk.Frame(f)
+            bar.grid(row=2, column=0, columnspan=2, sticky='e', pady=(12, 0))
+            ttk.Button(bar, text='Cancel', command=self.destroy).pack(side='right')
+            ttk.Button(bar, text='Add', command=self.ok).pack(side='right', padx=(0, 6))
+            self.bind('<Return>', lambda _e: self.ok())
+            self.grab_set()
+            self.focus_set()
+            parent.wait_window(self)
+
+        def ok(self):
+            self.result = (self.template.get(), self.name.get().strip())
+            self.destroy()
+
 
     class App(tk.Tk):
         def __init__(self):
@@ -618,28 +649,35 @@ if tk is not None:
             self.btn_level_down = ttk.Button(modebar, text='▼', width=2,
                                              command=lambda: self.move_level(1), state='disabled')
             self.btn_level_down.pack(side='left', padx=(0, 2))
-            self.btn_level_reset = ttk.Button(modebar, text='Reset order',
-                                              command=self.reset_level_order, state='disabled')
-            self.btn_level_reset.pack(side='left')
-            self.btn_level_add = ttk.Button(modebar, text='Add level…',
-                                            command=self.add_level, state='disabled')
-            self.btn_level_add.pack(side='left', padx=(6, 2))
-            self.btn_level_del = ttk.Button(modebar, text='Remove level',
-                                            command=self.remove_level, state='disabled')
-            self.btn_level_del.pack(side='left')
             ToolTip(self.btn_level_up,
                     'Move the selected level earlier in the game\'s level table (ARM9).')
             ToolTip(self.btn_level_down,
                     'Move the selected level later in the game\'s level table (ARM9).')
+
+            # Simple mode: add/remove buttons.  Advanced mode: the file filter.
+            self.level_actions = ttk.Frame(left)
+            self.btn_level_add = ttk.Button(self.level_actions, text='Add level…',
+                                            command=self.add_level, state='disabled')
+            self.btn_level_add.pack(side='left', padx=(0, 4))
+            self.btn_level_del = ttk.Button(self.level_actions, text='Remove level',
+                                            command=self.remove_level, state='disabled')
+            self.btn_level_del.pack(side='left')
+            self.btn_level_reset = ttk.Button(self.level_actions, text='Reset order',
+                                              command=self.reset_level_order, state='disabled')
+            self.btn_level_reset.pack(side='left', padx=(6, 0))
             ToolTip(self.btn_level_reset, 'Restore the original ROM order.')
+            self.filter_frame = ttk.Frame(left)
             self.filter_var = tk.StringVar()
             self.filter_var.trace_add('write', lambda *a: self.fill_tree())
-            ttk.Entry(left, textvariable=self.filter_var).pack(fill='x')
+            ttk.Entry(self.filter_frame, textvariable=self.filter_var).pack(fill='x')
             self.filter_hint = tk.StringVar(
-                value='filter level names (e.g. uplink)')
-            ttk.Label(left, textvariable=self.filter_hint, foreground='gray').pack(anchor='w')
+                value='filter files (.nsbmd, .nslbc, .nsbca, .tex, barrel, ...)')
+            ttk.Label(self.filter_frame, textvariable=self.filter_hint,
+                      foreground='gray').pack(anchor='w')
             tf = ttk.Frame(left)
+            self.tree_frame = tf
             tf.pack(fill='both', expand=True)
+            self.level_actions.pack(fill='x', before=self.tree_frame)
             # Two rows shorter: the mode buttons above take that height, so the left
             # column asks for no more room than before.
             self.tree = ttk.Treeview(tf, show='tree', selectmode='browse', height=8)
@@ -1623,8 +1661,17 @@ if tk is not None:
         def set_browse_mode(self):
             """Simple = the level folder names; Advanced = the full file tree."""
             simple = self.browse_mode.get() == 'simple'
-            self.filter_hint.set('filter level names (e.g. uplink)' if simple
-                                 else 'filter files (.nsbmd, .nslbc, .nsbca, .tex, barrel, ...)')
+            self.filter_hint.set('filter files (.nsbmd, .nslbc, .nsbca, .tex, barrel, ...)')
+            if simple:
+                self.btn_level_up.pack(side='left', padx=(0, 2))
+                self.btn_level_down.pack(side='left', padx=(0, 2))
+                self.filter_frame.pack_forget()
+                self.level_actions.pack(fill='x', before=self.tree_frame)
+            else:
+                self.btn_level_up.pack_forget()
+                self.btn_level_down.pack_forget()
+                self.level_actions.pack_forget()
+                self.filter_frame.pack(fill='x', before=self.tree_frame)
             self.fill_tree()
             self._update_level_buttons()
 
@@ -1714,12 +1761,13 @@ if tk is not None:
             if not os.path.isdir(lv):
                 return messagebox.showerror('Add level', 'No Levels folder in the work folder.')
             names = sorted(d for d in os.listdir(lv) if os.path.isdir(os.path.join(lv, d)))
-            template = simpledialog.askstring('Add level', 'Copy which level?\n' +
-                                              ', '.join(names), parent=self)
-            if not template or template not in names:
+            if not names:
+                return messagebox.showerror('Add level', 'There are no levels to copy.')
+            dlg = AddLevelDialog(self, names)
+            if not dlg.result:
                 return
-            name = simpledialog.askstring('Add level', 'Name for the new level folder:', parent=self)
-            if not name:
+            template, name = dlg.result
+            if template not in names or not name:
                 return
             if name in names or os.sep in name or '/' in name or name in ('.', '..'):
                 return messagebox.showerror('Add level', 'That folder name is not available.')
