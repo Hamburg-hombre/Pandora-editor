@@ -98,10 +98,7 @@ def lzss_compress(data, chain_depth=32):
                 ln = 0
                 # decoder copies with decreasing indices: output w-ln comes
                 # from (w-ln)+off = cand-ln.
-                # Keep the copy source out of the bytes being written: an
-                # overlapping back-reference would decode differently from
-                # the source data and silently corrupt the binary.
-                while (ln < 18 and ln < off and w - ln >= 0 and cand - ln >= 0
+                while (ln < 18 and w - ln >= 0 and cand - ln >= 0
                        and data[cand - ln] == data[w - ln]):
                     ln += 1
                 if ln > best_len:
@@ -184,22 +181,27 @@ class ArmImage:
             return len(self.data)
         if self.name != 'arm9':
             raise ArmError('unknown image %s' % self.name)
-        # Keep the binary the same size: stream starts at the top of the original
-        # stream region, source start in the footer points exactly at it.
+        # The ROM's ARM9 region is NOT all compressed: a large block between the
+        # boot stub and the compressed stream is raw code copied to RAM verbatim.
+        # It must be preserved exactly - overwriting it with 0xFF makes the game
+        # white-screen.  The footer's compressed length covers stub + passthrough
+        # + compressed stream, so it stays unchanged when the stream keeps its slot.
         stream = lzss_compress(bytes(self.data))
         orig_stream_end = self.footer['footer_end'] - ARM9_FOOTER_SIZE
-        orig_stream_start = self.footer['stream_start']
-        if len(stream) > orig_stream_end - orig_stream_start:
-            raise ArmError('patched ARM9 stream grew past its slot (%d > %d bytes)'
-                           % (len(stream), orig_stream_end - orig_stream_start))
-        new_start = orig_stream_end - len(stream)
+        comp_start = self.footer['comp_start']
+        slot = orig_stream_end - comp_start
+        if not (self.footer['passthrough'] and comp_start > ARM9_STUB):
+            raise ArmError('this ARM9 binary has an unexpected layout; refusing to rewrite it')
+        if len(stream) > slot:
+            raise ArmError('patched ARM9 stream grew past its slot (%d > %d bytes); '
+                           'in-place patching is required for this ROM'
+                           % (len(stream), slot))
         out = bytearray(self.stub)
-        out += b'\xFF' * (new_start - ARM9_STUB)
+        out += self.footer['passthrough']
         out += stream
+        out += b'\xFF' * (slot - len(stream))
         out += b'\xFF' * ARM9_GAP
-        packed = ((ARM9_FOOTER_SIZE << 24) |
-                  (len(stream) + ARM9_FOOTER_SIZE))
-        out += struct.pack('<II', packed, len(self.data))
+        out += struct.pack('<II', self.footer['packed'], len(self.data))
         assert len(out) == self.footer['file_size'], (len(out), self.footer['file_size'])
         open(path, 'wb').write(bytes(out))
         return len(out)
@@ -222,7 +224,8 @@ def load(work):
             raise ArmError('ARM9 LZSS decode incomplete (%d bytes left)' % left)
         info = dict(footer_end=footer_end, stream_start=stream_start,
                     file_size=len(raw), packed=packed, out_size=out_size,
-                    decoded_end_ptr=ptr)
+                    decoded_end_ptr=ptr, comp_start=ptr,
+                    passthrough=raw[ARM9_STUB:ptr])
         img = ArmImage('arm9', p9, raw[:ARM9_STUB], body, ARM9_BODY_BASE, info)
         img.entry = ARM9_BODY_BASE
         images['arm9'] = img
