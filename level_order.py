@@ -136,6 +136,72 @@ def apply_arm(rom, order, log=print):
     return rom
 
 
+def replace_path(rom, slot, new_name, log=print, strict=True):
+    """Point level-table record `slot` at a different folder, in place.
+
+    The record's pointer is left alone; the "/levels/<name>" string it points
+    at is rewritten instead.  The new name must fit the existing string's byte
+    capacity.  This is the only way to make a newly added folder loadable: the
+    table is fixed at 24 records and ARM9 cannot be recompressed safely.
+    """
+    d = bytes(rom)
+    arm_off, _entry, _ram, arm_size = struct.unpack_from('<IIII', d, 0x20)
+    raw = bytearray(d[arm_off:arm_off + arm_size])
+    decoded, origin = _stream_map(raw)
+    rec_off = arm_tools.LEVEL_TABLE_OFF + arm_tools.LEVEL_STRIDE * slot
+    if not (0 <= slot < arm_tools.LEVEL_COUNT):
+        raise LevelOrderError('no such level-table slot')
+    ptr = struct.unpack_from('<I', decoded, rec_off)[0]
+    path_off = ptr - arm_tools.ARM9_BODY_BASE
+    if not (0 <= path_off < len(decoded) - 8):
+        raise LevelOrderError('record %d has an invalid path pointer' % slot)
+    name_off = path_off + 8                     # skip "/levels/"
+    old_end = decoded.find(b'\x00', name_off)
+    if old_end < 0:
+        raise LevelOrderError('unterminated path in record %d' % slot)
+    capacity = old_end - name_off
+    blob = str(new_name).encode('latin-1')
+    if not blob or b'\x00' in blob or any(b < 0x20 or b == 0x7f for b in blob):
+        raise LevelOrderError('invalid folder name')
+    if len(blob) > capacity:
+        raise LevelOrderError('name %r does not fit slot %d (%d bytes max)'
+                              % (new_name, slot, capacity))
+
+    desired = bytearray(decoded)
+    desired[name_off:name_off + len(blob)] = blob
+    if len(blob) < capacity:
+        desired[name_off + len(blob)] = 0
+    diffs = [i for i in range(len(decoded)) if decoded[i] != desired[i]]
+    for pos in diffs:
+        lit = _resolve_literal(origin, pos)
+        raw[lit] = desired[pos]
+    new_decoded, _new_origin = _stream_map(raw)
+    extra = [i for i in range(len(decoded)) if decoded[i] != new_decoded[i]
+             and desired[i] == decoded[i]]
+    if extra and strict:
+        raise LevelOrderError(
+            'in-place path patch would also change %d other ARM9 byte(s)' % len(extra))
+    rom[arm_off:arm_off + arm_size] = raw
+    old_name = decoded[name_off:old_end].decode('latin-1')
+    if log:
+        log('level slot %d path: %s -> %s (%d byte(s) patched, %d collateral)'
+            % (slot, old_name, new_name, len(diffs), len(extra)))
+    return old_name
+
+
+def path_capacity(rom, slot):
+    """Maximum folder-name length that fits in a record's path string."""
+    d = bytes(rom)
+    arm_off, _entry, _ram, arm_size = struct.unpack_from('<IIII', d, 0x20)
+    raw = d[arm_off:arm_off + arm_size]
+    decoded, _origin = _stream_map(raw)
+    rec_off = arm_tools.LEVEL_TABLE_OFF + arm_tools.LEVEL_STRIDE * slot
+    ptr = struct.unpack_from('<I', decoded, rec_off)[0]
+    name_off = ptr - arm_tools.ARM9_BODY_BASE + 8
+    end = decoded.find(b'\x00', name_off)
+    return max(0, end - name_off)
+
+
 # --------------------------------------------------- NitroFS directory order
 # Kept as a helper for reading the ROM's own directory order (a fallback in
 # the GUI).  The game does not use this order for its campaign.

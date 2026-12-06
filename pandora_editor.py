@@ -1786,8 +1786,8 @@ if tk is not None:
             messagebox.showinfo(
                 'Add level',
                 'The folder and its files were added. Repack writes them into the ROM.\n\n'
-                'The game cannot load the new level yet: the ARM9 level table still '
-                'points only at the original folders.')
+                'The game cannot load the new level yet: its level table and asset IDs '
+                'are fixed, and patching them makes the game hang on load.')
             self.fill_tree()
 
         def remove_level(self):
