@@ -80,46 +80,67 @@ def lzss_decompress(comp, start, footer_end, out_size):
     return bytes(out), w, p
 
 
-def lzss_compress(data, chain_depth=32):
+def lzss_compress(data, chain_depth=256, lazy=True):
     """Encode `data` for the backward decoder; returns the stream bytes."""
     n = len(data)
-    head, chain = {}, {}
+    head, chain = {}, [-1] * n
     tokens = []
     w = n - 1
-    while w >= 0:
-        key = data[w:w + 3]
+
+    def find(pos):
+        key = data[pos:pos + 1]
         best_len, best_off = 0, 0
-        cand = head.get(key)
+        cand = head.get(key, -1)
         seen = 0
-        while cand is not None and seen < chain_depth:
+        while cand != -1 and seen < chain_depth:
             seen += 1
-            off = cand - w
-            if 2 <= off <= 4097:
-                ln = 0
-                # decoder copies with decreasing indices: output w-ln comes
-                # from (w-ln)+off = cand-ln.
-                while (ln < 18 and w - ln >= 0 and cand - ln >= 0
-                       and data[cand - ln] == data[w - ln]):
-                    ln += 1
-                if ln > best_len:
-                    best_len, best_off = ln, off
-                    if ln == 18:
-                        break
-            cand = chain.get(cand)
+            off = cand - pos
+            if off < 3:
+                cand = chain[cand]
+                seen += 1
+                continue
+            if off > 4098:
+                break
+            ln = 0
+            # decoder copies with decreasing indices: output pos-ln comes
+            # from (pos-ln)+off = cand-ln.
+            while (ln < 18 and pos - ln >= 0 and cand - ln >= 0
+                   and data[cand - ln] == data[pos - ln]):
+                ln += 1
+            if ln > best_len:
+                best_len, best_off = ln, off
+                if ln == 18:
+                    break
+            cand = chain[cand]
+        return best_len, best_off
+
+    while w >= 0:
+        best_len, best_off = find(w)
+        if lazy and best_len < 18 and w > 0:
+            nxt_len, nxt_off = find(w - 1)
+            if nxt_len > best_len:
+                tokens.append(('L', data[w]))
+                key = data[w:w + 1]
+                if len(key) == 1:
+                    chain[w] = head.get(key, -1)
+                    head[key] = w
+                w -= 1
+                continue
         if best_len >= 3:
             val = ((best_len - 3) << 4) | (((best_off - 3) >> 8) & 0x0F)
             b2 = (best_off - 3) & 0xFF
             tokens.append(('R', val, b2))
             for q in range(w, w - best_len, -1):
-                k = data[q:q + 3]
-                if len(k) == 3:
-                    chain[q] = head.get(k)
+                k = data[q:q + 1]
+                if len(k) == 1:
+                    chain[q] = head.get(k, -1)
                     head[k] = q
             w -= best_len
         else:
             tokens.append(('L', data[w]))
-            if len(key) == 3:
-                chain[w] = head.get(key)
+            key = data[w:w + 1]
+            if len(key) == 1:
+                chain[w] = head.get(key, -1)
                 head[key] = w
             w -= 1
 
@@ -139,7 +160,31 @@ def lzss_compress(data, chain_depth=32):
             else:
                 buf[pos] = t[1]; pos -= 1      # b1 at the higher address
                 buf[pos] = t[2]; pos -= 1      # b2 below it
-    return bytes(buf[pos + 1:])
+    stream = bytes(buf[pos + 1:])
+    # The grouping above can emit more tokens than needed; the decoder stops
+    # as soon as n bytes have been written.  Drop the unused low-address
+    # prefix so the stream is exactly the part the decoder consumes.
+    p = len(stream)
+    w = n
+    flags = bits = 0
+    while p > 0 and w > 0:
+        if bits <= 0:
+            flags = stream[p - 1]; p -= 1; bits = 8
+        bits -= 1
+        if flags & 0x80:
+            b1 = stream[p - 1]; p -= 1
+            b2 = stream[p - 1]; p -= 1
+            off = (((b1 << 8) | b2) & 0x0FFF) + 3
+            cnt = (b1 >> 4) + 3
+            for _ in range(cnt):
+                w -= 1
+                if w <= 0:
+                    break
+        else:
+            p -= 1
+            w -= 1
+        flags = (flags << 1) & 0xFF
+    return stream[p:]
 
 
 # ------------------------------------------------------------------ images
@@ -198,8 +243,10 @@ class ArmImage:
                            % (len(stream), slot))
         out = bytearray(self.stub)
         out += self.footer['passthrough']
-        out += stream
+        # The decoder reads the compressed slot from its high end downwards,
+        # so any padding must be before (at lower addresses than) the stream.
         out += b'\xFF' * (slot - len(stream))
+        out += stream
         out += b'\xFF' * ARM9_GAP
         out += struct.pack('<II', self.footer['packed'], len(self.data))
         assert len(out) == self.footer['file_size'], (len(out), self.footer['file_size'])
