@@ -496,7 +496,7 @@ if tk is not None:
             self.destroy()
 
     class AddLevelDialog(tk.Toplevel):
-        """Ask for a template, a new folder name and the slot it replaces."""
+        """Ask for a template, a folder name and whether to append a new slot."""
         def __init__(self, parent, names, slots, default_name='9_0_NewLevel'):
             super().__init__(parent)
             self.title('Add level')
@@ -517,12 +517,16 @@ if tk is not None:
             self.slot = ttk.Combobox(f, values=slots, state='readonly', width=28)
             self.slot.current(0)
             self.slot.grid(row=2, column=1, padx=(8, 0), pady=4)
-            ttk.Label(f, foreground='#606060', text=(
+            self.append = tk.BooleanVar(value=False)
+            ttk.Checkbutton(f, text='Append a new slot (keeps all existing levels)',
+                            variable=self.append, command=self._toggle).grid(
+                                row=3, column=0, columnspan=2, sticky='w', pady=(6, 0))
+            self.hint = ttk.Label(f, foreground='#606060', text=(
                 'The new level takes that slot (the game has a fixed table).\n'
-                'Keep the name no longer than the slot\'s original name.')).grid(
-                    row=3, column=1, sticky='w', padx=(8, 0))
+                'Keep the name no longer than the slot\'s original name.'))
+            self.hint.grid(row=4, column=1, sticky='w', padx=(8, 0))
             bar = ttk.Frame(f)
-            bar.grid(row=4, column=0, columnspan=2, sticky='e', pady=(12, 0))
+            bar.grid(row=5, column=0, columnspan=2, sticky='e', pady=(12, 0))
             ttk.Button(bar, text='Cancel', command=self.destroy).pack(side='right')
             ttk.Button(bar, text='Add', command=self.ok).pack(side='right', padx=(0, 6))
             self.bind('<Return>', lambda _e: self.ok())
@@ -530,8 +534,19 @@ if tk is not None:
             self.focus_set()
             parent.wait_window(self)
 
+        def _toggle(self):
+            state = 'disabled' if self.append.get() else 'readonly'
+            self.slot.configure(state=state)
+            self.hint.configure(text=(
+                'Adds a 25th table slot and raises the campaign cap, so no\n'
+                'existing level is lost. The name must be 30 characters or less.'
+                if self.append.get() else
+                'The new level takes that slot (the game has a fixed table).\n'
+                'Keep the name no longer than the slot\'s original name.'))
+
         def ok(self):
-            self.result = (self.template.get(), self.name.get().strip(), self.slot.get())
+            self.result = (self.template.get(), self.name.get().strip(),
+                           self.slot.get(), self.append.get())
             self.destroy()
 
 
@@ -643,6 +658,7 @@ if tk is not None:
             self.level_order = []          # Simple-mode order; written to the ROM on Repack
             self.level_order_base = []     # the order in the original ROM
             self.level_install = None      # (slot index, new folder name) on Repack
+            self.level_append = None       # new folder name for an appended slot on Repack
             modebar = ttk.Frame(left)
             modebar.pack(fill='x', pady=(0, 3))
             for mode, label in (('simple', 'Simple'), ('advanced', 'Advanced')):
@@ -1666,9 +1682,12 @@ if tk is not None:
             install = self.level_install
             if install:
                 self.log('Repack will install %s at level slot %d.' % (install[1], install[0]))
+            if self.level_append:
+                self.log('Repack will append %s as a new level slot.' % self.level_append)
             self.run_job(lambda: nds_repack.repack_ex(rom, work, out, self.log,
                                                       level_order=order,
-                                                      level_slot_path=install))
+                                                      level_slot_path=install,
+                                                      level_append=self.level_append))
 
         # ---------------------------------------------------------------- tree
         def set_browse_mode(self):
@@ -1789,27 +1808,43 @@ if tk is not None:
             dlg = AddLevelDialog(self, names, slots, default_name='%d_0_NewLevel' % i)
             if not dlg.result:
                 return
-            template, name, slot_name = dlg.result
+            template, name, slot_name, append = dlg.result
             if template not in names or not name:
                 return
             if name in names or os.sep in name or '/' in name or name in ('.', '..'):
                 return messagebox.showerror('Add level', 'That folder name is not available.')
-            slot = next((k for k, s in enumerate(self.level_order)
-                         if s.lower() == slot_name.lower()), -1)
-            if slot < 0:
-                return messagebox.showerror('Add level', 'Pick a level slot to replace.')
+            slot = -1
+            if not append:
+                slot = next((k for k, s in enumerate(self.level_order)
+                             if s.lower() == slot_name.lower()), -1)
+                if slot < 0:
+                    return messagebox.showerror('Add level', 'Pick a level slot to replace.')
+            elif len('/levels/' + name) > 30:
+                return messagebox.showerror('Add level', 'Appended level names max 22 characters.')
+            if append and self.level_append:
+                return messagebox.showerror('Add level', 'An appended level is already pending.')
             try:
                 shutil.copytree(os.path.join(lv, template), os.path.join(lv, name))
             except Exception as e:
                 return messagebox.showerror('Add level', 'Could not copy the level:\n%s' % e)
-            self.level_install = (slot, name)
-            self.log('copied level %s -> %s; Repack will install it at slot %s (%s).'
-                     % (template, name, slot, slot_name))
-            messagebox.showinfo(
-                'Add level',
-                'The new level will replace slot %s when you Repack.\n'
-                'If the name is longer than that slot\'s original name, Repack will fail - '
-                'use a shorter name.' % slot_name)
+            if append:
+                self.level_append = name
+                self.log('copied level %s -> %s; Repack will append it as a new slot.'
+                         % (template, name))
+                messagebox.showinfo(
+                    'Add level',
+                    'Repack will add a 25th level slot and raise the campaign cap, so all\n'
+                    'existing levels are kept. The new level is reached by progressing\n'
+                    'through the campaign (a DeSmuME write hook can jump straight to it).')
+            else:
+                self.level_install = (slot, name)
+                self.log('copied level %s -> %s; Repack will install it at slot %s (%s).'
+                         % (template, name, slot, slot_name))
+                messagebox.showinfo(
+                    'Add level',
+                    'The new level will replace slot %s when you Repack.\n'
+                    'If the name is longer than that slot\'s original name, Repack will fail - '
+                    'use a shorter name.' % slot_name)
             self.fill_tree()
 
         def remove_level(self):
@@ -1838,6 +1873,8 @@ if tk is not None:
                 return messagebox.showerror('Remove level', 'Could not remove it:\n%s' % e)
             if self.level_install and self.level_install[1].lower() == name.lower():
                 self.level_install = None
+            if self.level_append and self.level_append.lower() == name.lower():
+                self.level_append = None
             self.log('removed level folder %s (backup kept). Repack to rebuild the ROM.' % name)
             messagebox.showinfo(
                 'Remove level',

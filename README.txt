@@ -26,6 +26,12 @@ Workflow
      and rewrites that slot's path in ARM9 in place, so the new level is playable. The folder name
      must be no longer than the replaced level's name (the path string has a fixed byte slot).
      A confirmed emulator test installed a new level at slot 0 and loaded it on a new game.
+   - Tick "Append a new slot (keeps all existing levels)" to add a 25th level instead: Repack
+     writes a contiguous 25th record and raises the game's campaign cap (three `cmp #6`
+     immediates in the ARM9 boot stub), so no existing level is lost and the new level is part
+     of normal progression. Appended names max 22 characters. Confirmed in the emulator: the
+     new level loads (with a DeSmuME write hook forcing index 24) and an untouched new game
+     still starts at Fort Knox.
    - "Remove level" moves the selected folder to <work>/_backup/Levels. Repack then rebuilds the
      ROM filesystem without it. Removing a level leaves its table slot pointing at the missing
      folder, so repoint that slot at another level with ▲/▼.

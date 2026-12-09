@@ -307,6 +307,72 @@ def patch_bytes(rom, decoded_offset, blob, log=print, strict=False):
     return collateral
 
 
+def append_slot(image, name, log=print):
+    """Append a new level record after the last one, keeping all existing levels.
+
+    The game caps campaign progression with `cmp rX,#6` immediates in the raw
+    boot stub.  Raising those to the new last index makes the new record part
+    of normal progression.  The record itself must be contiguous with the
+    table (index * 0x30); distant spare space is never reached.  Uses
+    ``image.save()``, which recompresses the whole decoded ARM9 at its exact
+    original length.
+    """
+    lowlen = len(image.low)
+    cap = image.stub[0x2314]
+    appended = 0 if cap == 6 else cap - 23
+    if not (0 <= appended < 8):
+        raise LevelOrderError('unexpected campaign cap %d' % image.stub[0x2314])
+    if appended >= 7:
+        raise LevelOrderError('no room for more appended level slots')
+    blob = bytearray(bytes(image.low) + bytes(image.data))
+    rec_off = lowlen + arm_tools.LEVEL_TABLE_OFF + \
+              (arm_tools.LEVEL_COUNT + appended) * arm_tools.LEVEL_STRIDE
+    str_off = lowlen + 0x46C50 + appended * 0x20
+    path = ('/levels/' + str(name)).encode('latin-1')
+    if b'\x00' in path or len(path) > 0x1E:
+        raise LevelOrderError('invalid or too-long folder name %r' % name)
+    # the region just past the table holds unused VT character labels
+    rec = bytearray(blob[lowlen + arm_tools.LEVEL_TABLE_OFF:
+                         lowlen + arm_tools.LEVEL_TABLE_OFF + arm_tools.LEVEL_STRIDE])
+    struct.pack_into('<I', rec, 0, arm_tools.ARM9_BODY_BASE + 0x46C50 + appended * 0x20)
+    blob[rec_off:rec_off + arm_tools.LEVEL_STRIDE] = rec
+    blob[str_off:str_off + len(path)] = path
+    blob[str_off + len(path)] = 0
+    image.low = bytearray(blob[:lowlen])
+    image.data = bytearray(blob[lowlen:])
+    new_cap = arm_tools.LEVEL_COUNT + appended
+    expected = 6 if appended == 0 else arm_tools.LEVEL_COUNT + appended - 1
+    for a in (0x2314, 0x23D4, 0x23F4):
+        if image.stub[a] != expected:
+            raise LevelOrderError('cap byte at %X is not the expected value' % a)
+        image.stub[a] = new_cap
+    if log:
+        log('appended level slot %d: %s (campaign cap now %d)'
+            % (arm_tools.LEVEL_COUNT + appended, name, new_cap))
+
+
+def write_appended_arm(rom, work, name, log=print):
+    """Append a level to the work folder's ARM9 and patch it into `rom`."""
+    import tempfile
+    images = arm_tools.load(work)
+    if 'arm9' not in images:
+        raise LevelOrderError('no ARM9 binary in the work folder')
+    img = images['arm9']
+    append_slot(img, name, log=log)
+    fd, tmp = tempfile.mkstemp(suffix='.bin')
+    os.close(fd)
+    try:
+        img.save(tmp)
+        arm9 = open(tmp, 'rb').read()
+    finally:
+        if os.path.isfile(tmp):
+            os.remove(tmp)
+    arm_off, _entry, _ram, arm_size = struct.unpack_from('<IIII', rom, 0x20)
+    if len(arm9) != arm_size:
+        raise LevelOrderError('rebuilt ARM9 has an unexpected size')
+    rom[arm_off:arm_off + arm_size] = arm9
+
+
 def path_capacity(rom, slot):
     """Maximum folder-name length that fits in a record's path string."""
     d = bytes(rom)
