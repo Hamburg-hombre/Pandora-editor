@@ -496,8 +496,8 @@ if tk is not None:
             self.destroy()
 
     class AddLevelDialog(tk.Toplevel):
-        """Ask for a template level (dropdown) and a new folder name."""
-        def __init__(self, parent, names, default_name='9_0_NewLevel'):
+        """Ask for a template, a new folder name and the slot it replaces."""
+        def __init__(self, parent, names, slots, default_name='9_0_NewLevel'):
             super().__init__(parent)
             self.title('Add level')
             self.transient(parent)
@@ -513,8 +513,16 @@ if tk is not None:
             self.name = tk.StringVar(value=default_name)
             ttk.Entry(f, textvariable=self.name, width=28).grid(
                 row=1, column=1, padx=(8, 0), pady=4)
+            ttk.Label(f, text='Replace which level slot?').grid(row=2, column=0, sticky='w')
+            self.slot = ttk.Combobox(f, values=slots, state='readonly', width=28)
+            self.slot.current(0)
+            self.slot.grid(row=2, column=1, padx=(8, 0), pady=4)
+            ttk.Label(f, foreground='#606060', text=(
+                'The new level takes that slot (the game has a fixed table).\n'
+                'Keep the name no longer than the slot\'s original name.')).grid(
+                    row=3, column=1, sticky='w', padx=(8, 0))
             bar = ttk.Frame(f)
-            bar.grid(row=2, column=0, columnspan=2, sticky='e', pady=(12, 0))
+            bar.grid(row=4, column=0, columnspan=2, sticky='e', pady=(12, 0))
             ttk.Button(bar, text='Cancel', command=self.destroy).pack(side='right')
             ttk.Button(bar, text='Add', command=self.ok).pack(side='right', padx=(0, 6))
             self.bind('<Return>', lambda _e: self.ok())
@@ -523,7 +531,7 @@ if tk is not None:
             parent.wait_window(self)
 
         def ok(self):
-            self.result = (self.template.get(), self.name.get().strip())
+            self.result = (self.template.get(), self.name.get().strip(), self.slot.get())
             self.destroy()
 
 
@@ -634,6 +642,7 @@ if tk is not None:
             self.browse_mode = tk.StringVar(value='simple')
             self.level_order = []          # Simple-mode order; written to the ROM on Repack
             self.level_order_base = []     # the order in the original ROM
+            self.level_install = None      # (slot index, new folder name) on Repack
             modebar = ttk.Frame(left)
             modebar.pack(fill='x', pady=(0, 3))
             for mode, label in (('simple', 'Simple'), ('advanced', 'Advanced')):
@@ -1654,8 +1663,12 @@ if tk is not None:
                 order = list(self.level_order)
                 self.log('Repack will rewrite the ARM9 level table with the new order.')
             self.log('Repacking …')
+            install = self.level_install
+            if install:
+                self.log('Repack will install %s at level slot %d.' % (install[1], install[0]))
             self.run_job(lambda: nds_repack.repack_ex(rom, work, out, self.log,
-                                                      level_order=order))
+                                                      level_order=order,
+                                                      level_slot_path=install))
 
         # ---------------------------------------------------------------- tree
         def set_browse_mode(self):
@@ -1769,25 +1782,34 @@ if tk is not None:
             i = 9
             while '%d_0_NewLevel' % i in names:
                 i += 1
-            dlg = AddLevelDialog(self, names, default_name='%d_0_NewLevel' % i)
+            slots = [s for s in self.level_order
+                     if any(x.lower() == s.lower() for x in names)]
+            if not slots:
+                return messagebox.showerror('Add level', 'Could not read the game level table.')
+            dlg = AddLevelDialog(self, names, slots, default_name='%d_0_NewLevel' % i)
             if not dlg.result:
                 return
-            template, name = dlg.result
+            template, name, slot_name = dlg.result
             if template not in names or not name:
                 return
             if name in names or os.sep in name or '/' in name or name in ('.', '..'):
                 return messagebox.showerror('Add level', 'That folder name is not available.')
+            slot = next((k for k, s in enumerate(self.level_order)
+                         if s.lower() == slot_name.lower()), -1)
+            if slot < 0:
+                return messagebox.showerror('Add level', 'Pick a level slot to replace.')
             try:
                 shutil.copytree(os.path.join(lv, template), os.path.join(lv, name))
             except Exception as e:
                 return messagebox.showerror('Add level', 'Could not copy the level:\n%s' % e)
-            self.log('copied level %s -> %s. Repack to add its files to the ROM.'
-                     % (template, name))
+            self.level_install = (slot, name)
+            self.log('copied level %s -> %s; Repack will install it at slot %s (%s).'
+                     % (template, name, slot, slot_name))
             messagebox.showinfo(
                 'Add level',
-                'The folder and its files were added. Repack writes them into the ROM.\n\n'
-                'The game cannot load the new level yet: its level table and asset IDs '
-                'are fixed, and patching them makes the game hang on load.')
+                'The new level will replace slot %s when you Repack.\n'
+                'If the name is longer than that slot\'s original name, Repack will fail - '
+                'use a shorter name.' % slot_name)
             self.fill_tree()
 
         def remove_level(self):
@@ -1814,6 +1836,8 @@ if tk is not None:
                 shutil.move(src, dst)
             except Exception as e:
                 return messagebox.showerror('Remove level', 'Could not remove it:\n%s' % e)
+            if self.level_install and self.level_install[1].lower() == name.lower():
+                self.level_install = None
             self.log('removed level folder %s (backup kept). Repack to rebuild the ROM.' % name)
             messagebox.showinfo(
                 'Remove level',

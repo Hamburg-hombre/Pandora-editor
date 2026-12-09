@@ -66,7 +66,7 @@ def repack(orig, folder, out, log=print, level_order=None):
     open(out, 'wb').write(rom)
     log('%d files changed (%d appended), %d bytes written to %s' % (changed, moved, len(rom), out))
 
-def repack_ex(orig, folder, out, log=print, level_order=None):
+def repack_ex(orig, folder, out, log=print, level_order=None, level_slot_path=None):
     """Repack, rebuilding NitroFS if files/folders were added or removed."""
     d, fat, files = read_nds(orig)
     work = set()
@@ -77,13 +77,21 @@ def repack_ex(orig, folder, out, log=print, level_order=None):
                 continue
             rel = os.path.relpath(os.path.join(base, name), folder).replace('\\', '/')
             work.add(rel)
+    extra = bool(level_order or level_slot_path)
     if work == set(files):
-        return repack(orig, folder, out, log=log, level_order=level_order)
-    import nds_fs
-    result = nds_fs.rebuild(orig, folder, out, log=log)
-    if level_order:
+        if not extra:
+            return repack(orig, folder, out, log=log)
+        result = dict(added=[], removed=[])
+    else:
+        import nds_fs
+        result = nds_fs.rebuild(orig, folder, out, log=log)
+    if extra:
         rom = bytearray(open(out, 'rb').read())
-        levelmod.apply_arm(rom, level_order, log=log)
+        if level_order:
+            levelmod.apply_arm(rom, level_order, log=log)
+        if level_slot_path:
+            slot, name = level_slot_path
+            levelmod.set_slot_path(rom, slot, name, log=log)
         struct.pack_into('<H', rom, 0x15E, crc16(bytes(rom[:0x15E])))
         open(out, 'wb').write(rom)
     return result

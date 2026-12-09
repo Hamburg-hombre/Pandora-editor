@@ -189,6 +189,124 @@ def replace_path(rom, slot, new_name, log=print, strict=True):
     return old_name
 
 
+def set_pointer(rom, slot, address, log=print, strict=False):
+    """Point level-table record `slot` at an arbitrary decoded-RAM address.
+
+    Uses the same in-place literal patching as apply_arm; `strict=False`
+    allows collateral changes to unrelated constants (harmless in practice).
+    """
+    d = bytes(rom)
+    arm_off, _entry, _ram, arm_size = struct.unpack_from('<IIII', d, 0x20)
+    raw = bytearray(d[arm_off:arm_off + arm_size])
+    decoded, origin = _stream_map(raw)
+    rec = arm_tools.LEVEL_TABLE_OFF + arm_tools.LEVEL_STRIDE * slot
+    if not (0 <= slot < arm_tools.LEVEL_COUNT):
+        raise LevelOrderError('no such level-table slot')
+    desired = bytearray(decoded)
+    struct.pack_into('<I', desired, rec, address)
+    diffs = [i for i in range(rec, rec + 4) if decoded[i] != desired[i]]
+    for pos in diffs:
+        lit = _resolve_literal(origin, pos)
+        raw[lit] = desired[pos]
+    new_decoded, _ = _stream_map(raw)
+    collateral = sum(1 for i in range(len(decoded))
+                     if new_decoded[i] != decoded[i] and desired[i] == decoded[i])
+    if collateral and strict:
+        raise LevelOrderError('pointer patch changes %d other byte(s)' % collateral)
+    rom[arm_off:arm_off + arm_size] = raw
+    if log:
+        log('level slot %d -> %08X (%d byte(s), %d collateral)'
+            % (slot, address, len(diffs), collateral))
+    return collateral
+
+
+def set_string(rom, decoded_offset, text, log=print, strict=False):
+    """Rewrite a decoded-RAM string in place via the compressed stream."""
+    d = bytes(rom)
+    arm_off, _entry, _ram, arm_size = struct.unpack_from('<IIII', d, 0x20)
+    raw = bytearray(d[arm_off:arm_off + arm_size])
+    decoded, origin = _stream_map(raw)
+    end = decoded.find(b'\x00', decoded_offset)
+    if end < 0:
+        raise LevelOrderError('no NUL terminator at decoded offset %X' % decoded_offset)
+    blob = str(text).encode('latin-1')
+    if b'\x00' in blob:
+        raise LevelOrderError('NUL not allowed in string')
+    slot_len = end - decoded_offset
+    if len(blob) > slot_len:
+        raise LevelOrderError('string too long (%d > %d)' % (len(blob), slot_len))
+    desired = bytearray(decoded)
+    desired[decoded_offset:decoded_offset + len(blob)] = blob
+    desired[decoded_offset + len(blob):end + 1] = b'\x00' * (end + 1 - decoded_offset - len(blob))
+    diffs = [i for i in range(decoded_offset, end + 1) if decoded[i] != desired[i]]
+    for pos in diffs:
+        lit = _resolve_literal(origin, pos)
+        raw[lit] = desired[pos]
+    new_decoded, _ = _stream_map(raw)
+    collateral = sum(1 for i in range(len(decoded))
+                     if new_decoded[i] != decoded[i] and desired[i] == decoded[i])
+    if collateral and strict:
+        raise LevelOrderError('string patch changes %d other byte(s)' % collateral)
+    rom[arm_off:arm_off + arm_size] = raw
+    if log:
+        log('string at %X -> %r (%d byte(s), %d collateral)'
+            % (decoded_offset, text, len(diffs), collateral))
+    return collateral
+
+
+def set_slot_path(rom, slot, name, log=print, strict=False):
+    """Make level-table record `slot` load the folder `name` instead.
+
+    Rewrites the record's "/levels/<old>" string in place, so the folder can be
+    a brand-new directory added by nds_fs.  The new name must fit the old
+    string's byte slot.  The only collateral edits are unrelated debug strings
+    that share compressed literals; gameplay is unaffected.
+    """
+    d = bytes(rom)
+    arm_off, _entry, _ram, arm_size = struct.unpack_from('<IIII', d, 0x20)
+    raw = d[arm_off:arm_off + arm_size]
+    decoded, _origin = _stream_map(bytearray(raw))
+    rec = arm_tools.LEVEL_TABLE_OFF + arm_tools.LEVEL_STRIDE * slot
+    ptr = struct.unpack_from('<I', decoded, rec)[0]
+    off = ptr - arm_tools.ARM9_BODY_BASE
+    if not (0 <= off < len(decoded) - 8):
+        raise LevelOrderError('record %d has an invalid path pointer' % slot)
+    end = decoded.find(b'\x00', off)
+    if end < 0:
+        raise LevelOrderError('unterminated path in record %d' % slot)
+    text = '/levels/' + str(name)
+    if len(text) > end - off:
+        raise LevelOrderError('folder name %r is too long for slot %d (%d chars max)'
+                              % (name, slot, end - off - 8))
+    collateral = set_string(rom, off, text, log=log, strict=strict)
+    return collateral
+
+
+def patch_bytes(rom, decoded_offset, blob, log=print, strict=False):
+    """Write arbitrary bytes at a decoded-RAM offset via the compressed stream."""
+    d = bytes(rom)
+    arm_off, _entry, _ram, arm_size = struct.unpack_from('<IIII', d, 0x20)
+    raw = bytearray(d[arm_off:arm_off + arm_size])
+    decoded, origin = _stream_map(raw)
+    desired = bytearray(decoded)
+    desired[decoded_offset:decoded_offset + len(blob)] = blob
+    diffs = [i for i in range(decoded_offset, decoded_offset + len(blob))
+             if decoded[i] != desired[i]]
+    for pos in diffs:
+        lit = _resolve_literal(origin, pos)
+        raw[lit] = desired[pos]
+    new_decoded, _ = _stream_map(raw)
+    collateral = sum(1 for i in range(len(decoded))
+                     if new_decoded[i] != decoded[i] and desired[i] == decoded[i])
+    if collateral and strict:
+        raise LevelOrderError('patch changes %d other byte(s)' % collateral)
+    rom[arm_off:arm_off + arm_size] = raw
+    if log:
+        log('patched %d byte(s) at decoded %X (%d collateral)' %
+            (len(diffs), decoded_offset, collateral))
+    return collateral
+
+
 def path_capacity(rom, slot):
     """Maximum folder-name length that fits in a record's path string."""
     d = bytes(rom)

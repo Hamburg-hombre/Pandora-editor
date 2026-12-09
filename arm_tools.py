@@ -187,6 +187,179 @@ def lzss_compress(data, chain_depth=256, lazy=True):
     return stream[p:]
 
 
+def _lzss_entries(data, chain_depth=256, lazy=True):
+    """Tokenise `data` for the backward decoder.
+
+    Returns [(token, covered_bytes)] in decode order (highest output address
+    first).  A token is ('L', byte) or ('R', b1, b2, length).  Keeping the
+    covered bytes lets us re-tokenise a stream without changing what it
+    decodes to, which is needed to hit an exact compressed length.
+    """
+    n = len(data)
+    head, chain = {}, [-1] * n
+    tokens = []
+    w = n - 1
+
+    def find(pos):
+        key = data[pos:pos + 1]
+        best_len = best_off = 0
+        cand = head.get(key, -1); seen = 0
+        while cand != -1 and seen < chain_depth:
+            seen += 1
+            off = cand - pos
+            if off < 3:
+                cand = chain[cand]; seen += 1; continue
+            if off > 4098:
+                break
+            ln = 0
+            while (ln < 18 and pos - ln >= 0 and cand - ln >= 0
+                   and data[cand - ln] == data[pos - ln]):
+                ln += 1
+            if ln > best_len:
+                best_len, best_off = ln, off
+                if ln == 18:
+                    break
+            cand = chain[cand]
+        return best_len, best_off
+
+    while w >= 0:
+        best_len, best_off = find(w)
+        if lazy and best_len < 18 and w > 0:
+            nl, no = find(w - 1)
+            if nl > best_len:
+                tokens.append(('L', data[w]))
+                k = data[w:w + 1]
+                chain[w] = head.get(k, -1); head[k] = w
+                w -= 1; continue
+        if best_len >= 3:
+            val = ((best_len - 3) << 4) | (((best_off - 3) >> 8) & 0x0F)
+            tokens.append(('R', val, (best_off - 3) & 0xFF, best_len))
+            for q in range(w, w - best_len, -1):
+                k = data[q:q + 1]
+                chain[q] = head.get(k, -1); head[k] = q
+            w -= best_len
+        else:
+            tokens.append(('L', data[w]))
+            k = data[w:w + 1]
+            chain[w] = head.get(k, -1); head[k] = w
+            w -= 1
+
+    entries = []; p = 0
+    for t in tokens:
+        if t[0] == 'L':
+            b = data[n - 1 - p]; p += 1
+            entries.append((t, bytes((b,))))
+        else:
+            L = t[3]
+            b = bytes(data[n - 1 - p - k] for k in range(L)); p += L
+            entries.append((t, b))
+    assert p == n
+    return entries
+
+
+def _entries_len(entries):
+    n = len(entries)
+    refs = sum(1 for e in entries if e[0][0] == 'R')
+    return n + (n + 7) // 8 + refs
+
+
+def _entries_stream(entries):
+    toks = [e[0] for e in entries]
+    buf = bytearray(_entries_len(entries) + 16); pos = len(buf) - 1
+    for gi in range(0, len(toks), 8):
+        group = toks[gi:gi + 8]
+        fb = 0
+        for i, t in enumerate(group):
+            if t[0] == 'R':
+                fb |= 1 << (7 - i)
+        buf[pos] = fb; pos -= 1
+        for t in group:
+            if t[0] == 'L':
+                buf[pos] = t[1]; pos -= 1
+            else:
+                buf[pos] = t[1]; pos -= 1
+                buf[pos] = t[2]; pos -= 1
+    return bytes(buf[pos + 1:])
+
+
+def lzss_compress_exact(data, target, chain_depth=256):
+    """Compress `data` to exactly `target` bytes, decoding back to `data`.
+
+    The boot stub's decompressor keeps reading until its *source* pointer
+    reaches the footer's start, so an ARM9 stream must occupy its slot
+    exactly: a shorter stream with padding makes later bytes decode into the
+    stack.  When our usual compressor is a little too small, back-references
+    are expanded into literal tokens (same decoded bytes, more stream bytes)
+    until the length matches.
+    """
+    entries = _lzss_entries(data, chain_depth)
+    cur = _entries_len(entries)
+    if cur > target:
+        raise ArmError('stream %d bytes exceeds slot %d' % (cur, target))
+    n = len(entries); refs = sum(1 for e in entries if e[0][0] == 'R')
+    remaining = target - cur
+    i = 0
+    while remaining > 0 and i < len(entries):
+        t, bs = entries[i]
+        if t[0] == 'R':
+            L = t[3]; dn = L - 1
+            delta = dn + ((n + dn + 7) // 8 - (n + 7) // 8) - 1
+            if 0 < delta <= remaining:
+                entries[i:i + 1] = [(('L', b), bytes((b,))) for b in bs]
+                n += dn; refs -= 1; remaining -= delta
+                i += L
+                continue
+        i += 1
+    if remaining:
+        raise ArmError('cannot inflate stream to %d bytes (%d short)' %
+                       (target, remaining))
+    stream = _entries_stream(entries)
+    if len(stream) != target:
+        raise ArmError('exact compressor produced %d instead of %d' %
+                       (len(stream), target))
+    return stream
+
+
+def decode_full_stream(raw):
+    """Decode the *whole* ARM9 stream into (low_code, body).
+
+    The boot stub decompresses one continuous stream: the upper part lands at
+    0x02004000..0x0206F26C (low code) and the rest at 0x0206F26C.. (the body
+    already exposed as ArmImage.data).  Replacing only the body and leaving a
+    padding gap breaks the decoder's flag alignment at the join.
+    """
+    packed, out_size = struct.unpack_from('<II', raw, len(raw) - 8)
+    src_start = len(raw) - (packed & 0xFFFFFF)
+    dst_top = len(raw) + out_size
+    out = bytearray(dst_top + 0x4000)
+    p, w, flags, bits = len(raw) - ARM9_FOOTER_SIZE, dst_top, 0, 0
+    while p > src_start and w > 0:
+        if bits <= 0:
+            flags = raw[p - 1]; p -= 1; bits = 8
+        bits -= 1
+        if flags & 0x80:
+            b1 = raw[p - 1]; p -= 1
+            b2 = raw[p - 1]; p -= 1
+            off = (((b1 << 8) | b2) & 0x0FFF) + 3
+            count = (b1 >> 4) + 3
+            for _ in range(count):
+                w -= 1
+                if w <= 0:
+                    break
+                out[w] = out[w + off]
+        else:
+            w -= 1
+            if w <= 0:
+                break
+            out[w] = raw[p - 1]; p -= 1
+        flags = (flags << 1) & 0xFF
+    if w != src_start:
+        raise ArmError('full ARM9 decode ended at %X, expected %X' %
+                       (w, src_start))
+    low_end = ARM9_BODY_BASE - ARM9_BASE
+    return bytes(out[src_start:low_end]), bytes(out[low_end:dst_top])
+
+
 # ------------------------------------------------------------------ images
 class ArmImage:
     """Readable/editable representation of one ARM binary.
@@ -195,10 +368,11 @@ class ArmImage:
     is the first 0x4000 bytes.  For ARM7, ``data`` is the whole raw binary.
     """
 
-    def __init__(self, name, path, stub, data, base, footer=None):
+    def __init__(self, name, path, stub, data, base, footer=None, low=b''):
         self.name = name
         self.path = path
         self.stub = bytearray(stub)
+        self.low = bytearray(low)              # decoded low RAM code (ARM9)
         self.data = bytearray(data)            # editable bytes
         self.original = bytes(data)
         self.base = base
@@ -226,26 +400,22 @@ class ArmImage:
             return len(self.data)
         if self.name != 'arm9':
             raise ArmError('unknown image %s' % self.name)
-        # The ROM's ARM9 region is NOT all compressed: a large block between the
-        # boot stub and the compressed stream is raw code copied to RAM verbatim.
-        # It must be preserved exactly - overwriting it with 0xFF makes the game
-        # white-screen.  The footer's compressed length covers stub + passthrough
-        # + compressed stream, so it stays unchanged when the stream keeps its slot.
-        stream = lzss_compress(bytes(self.data))
+        # The boot stub decodes ONE continuous stream into low RAM code and
+        # then the body.  Recompressing only the body leaves a padding gap that
+        # shifts the decoder's flag alignment at the join, and shortening the
+        # stream makes later tokens decode into the stack.  The safe method is
+        # to recompress the whole decoded image at the exact original length,
+        # with the footer untouched.
         orig_stream_end = self.footer['footer_end'] - ARM9_FOOTER_SIZE
-        comp_start = self.footer['comp_start']
-        slot = orig_stream_end - comp_start
-        if not (self.footer['passthrough'] and comp_start > ARM9_STUB):
+        slot = orig_stream_end - self.footer['stream_start']
+        if self.footer['stream_start'] < ARM9_STUB:
             raise ArmError('this ARM9 binary has an unexpected layout; refusing to rewrite it')
-        if len(stream) > slot:
-            raise ArmError('patched ARM9 stream grew past its slot (%d > %d bytes); '
-                           'in-place patching is required for this ROM'
-                           % (len(stream), slot))
+        if not self.low:
+            raise ArmError('no decoded low RAM code; load() must use decode_full_stream()')
+        blob = bytes(self.low) + bytes(self.data)
+        stream = lzss_compress_exact(blob, slot)
         out = bytearray(self.stub)
-        out += self.footer['passthrough']
-        # The decoder reads the compressed slot from its high end downwards,
-        # so any padding must be before (at lower addresses than) the stream.
-        out += b'\xFF' * (slot - len(stream))
+        out += b'\xFF' * (self.footer['stream_start'] - ARM9_STUB)
         out += stream
         out += b'\xFF' * ARM9_GAP
         out += struct.pack('<II', self.footer['packed'], len(self.data))
@@ -266,14 +436,12 @@ def load(work):
         packed, out_size = struct.unpack_from('<II', raw, footer_end - FOOTER_LEN)
         comp_size = packed & 0x00FFFFFF
         stream_start = footer_end - comp_size
-        body, left, ptr = lzss_decompress(raw, stream_start, footer_end, out_size)
-        if left:
-            raise ArmError('ARM9 LZSS decode incomplete (%d bytes left)' % left)
+        low, body = decode_full_stream(raw)
         info = dict(footer_end=footer_end, stream_start=stream_start,
                     file_size=len(raw), packed=packed, out_size=out_size,
-                    decoded_end_ptr=ptr, comp_start=ptr,
-                    passthrough=raw[ARM9_STUB:ptr])
-        img = ArmImage('arm9', p9, raw[:ARM9_STUB], body, ARM9_BODY_BASE, info)
+                    decoded_end_ptr=stream_start, comp_start=stream_start,
+                    passthrough=raw[ARM9_STUB:stream_start])
+        img = ArmImage('arm9', p9, raw[:ARM9_STUB], body, ARM9_BODY_BASE, info, low)
         img.entry = ARM9_BODY_BASE
         images['arm9'] = img
     p7 = os.path.join(work, '_arm7.bin')

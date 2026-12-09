@@ -21,11 +21,11 @@ Workflow
      compressed stream in place (two bytes for the Fort Knox/Hong Kong swap), so the ROM still
      boots. Only swaps that can be made without disturbing other ARM9 bytes are allowed; if a
      pair cannot be patched safely the repack is refused with an error. Test in an emulator.
-   - "Add level…" picks a template from a dropdown and copies it to a new name in <work>/Levels.
-     Repack rebuilds NitroFS (FAT/FNT) so the new folder's files are in the ROM. NOTE: emulator
-     tests showed the game still cannot load a newly added level: its level table and asset IDs
-     are fixed, and patching the path or replacing another level's files makes it hang on load.
-     Adding folders is therefore a ROM-storage feature only for now.
+   - "Add level…" picks a template from a dropdown, names a new folder in <work>/Levels, and
+     chooses a level slot to replace. Repack adds the folder's files to the ROM (FAT/FNT rebuild)
+     and rewrites that slot's path in ARM9 in place, so the new level is playable. The folder name
+     must be no longer than the replaced level's name (the path string has a fixed byte slot).
+     A confirmed emulator test installed a new level at slot 0 and loaded it on a new game.
    - "Remove level" moves the selected folder to <work>/_backup/Levels. Repack then rebuilds the
      ROM filesystem without it. Removing a level leaves its table slot pointing at the missing
      folder, so repoint that slot at another level with ▲/▼.
