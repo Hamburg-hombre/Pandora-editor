@@ -623,6 +623,7 @@ if tk is not None:
             self.sound_paths = {}
             self._sound_temp_wav = None
             self._build()
+            self.set_browse_mode()
             self.after(100, self._poll)
 
         # ------------------------------------------------------------ layout
@@ -715,6 +716,7 @@ if tk is not None:
             ttk.Button(left, text='Export ALL models + collision (OBJ + PNG)…', command=self.do_export_all).pack(fill='x', pady=(4, 0))
 
             right = ttk.Frame(body)
+            self.right_panel = right
             body.add(right, weight=3)
             ir = ttk.Frame(right)
             ir.pack(fill='x', pady=(0, 4))
@@ -727,9 +729,11 @@ if tk is not None:
 
             # ---- model tab
             mt = ttk.Frame(self.nb)
+            self.model_tab = mt
             self.nb.add(mt, text='Model')
             bar = ttk.Frame(mt)
             bar.pack(fill='x')
+            self.model_bar = bar
             self.solid = tk.BooleanVar(value=True)
             ttk.Checkbutton(bar, text='Solid', variable=self.solid, command=self.redraw).pack(side='left')
             ttk.Button(bar, text='Reset view', command=self.reset_view).pack(side='left', padx=6)
@@ -739,6 +743,7 @@ if tk is not None:
             # animation playback (Model tab)
             abar = ttk.Frame(mt)
             abar.pack(fill='x')
+            self.anim_bar = abar
             ttk.Label(abar, text='Animation:').pack(side='left')
             self.anim_choice = ttk.Combobox(abar, state='readonly', width=26)
             self.anim_choice.pack(side='left')
@@ -763,6 +768,7 @@ if tk is not None:
             self.anim_info.pack(side='left', padx=8)
             cb = ttk.Frame(mt)
             cb.pack(fill='x', pady=(3, 0))
+            self.collision_bar = cb
             ttk.Button(cb, text='Export collision OBJ…', command=self.do_export_collision).pack(side='left')
             ttk.Button(cb, text='Generate collision from OBJ…',
                        command=self.do_generate_collision).pack(side='left', padx=4)
@@ -770,18 +776,25 @@ if tk is not None:
                       foreground='gray').pack(side='left', padx=8)
             ttk.Checkbutton(cb, text='Highlight flag bit 15', variable=self.hi_flags,
                             command=self.redraw).pack(side='left', padx=(8, 0))
+            def bind_view(c):
+                c.bind('<ButtonPress-1>', self.on_press)
+                c.bind('<B1-Motion>', self.on_drag)
+                c.bind('<ButtonRelease-1>', self.on_release)
+                c.bind('<ButtonPress-3>', self.on_press_r)
+                c.bind('<B3-Motion>', self.on_drag_r)
+                c.bind('<ButtonRelease-3>', self.on_release_r)
+                c.bind('<MouseWheel>', self.on_wheel)
+                c.bind('<Button-4>', lambda e: self.zoom_by(1.1))
+                c.bind('<Button-5>', lambda e: self.zoom_by(1 / 1.1))
+                c.bind('<Configure>', lambda e: self.redraw())
+
             self.canvas = tk.Canvas(mt, background='#202428', highlightthickness=0)
+            self.model_canvas = self.canvas
             self.canvas.pack(fill='both', expand=True)
-            self.canvas.bind('<ButtonPress-1>', self.on_press)
-            self.canvas.bind('<B1-Motion>', self.on_drag)
-            self.canvas.bind('<ButtonRelease-1>', self.on_release)
-            self.canvas.bind('<ButtonPress-3>', self.on_press_r)
-            self.canvas.bind('<B3-Motion>', self.on_drag_r)
-            self.canvas.bind('<ButtonRelease-3>', self.on_release_r)
-            self.canvas.bind('<MouseWheel>', self.on_wheel)
-            self.canvas.bind('<Button-4>', lambda e: self.zoom_by(1.1))
-            self.canvas.bind('<Button-5>', lambda e: self.zoom_by(1 / 1.1))
-            self.canvas.bind('<Configure>', lambda e: self.redraw())
+            bind_view(self.canvas)
+            # Reserved for an in-editor 3D preview; hidden in Simple mode.
+            self.simple_canvas = tk.Canvas(right, background='#202428', highlightthickness=0)
+            bind_view(self.simple_canvas)
 
             # ---- texture tab
             tt = ttk.Frame(self.nb)
@@ -1694,16 +1707,26 @@ if tk is not None:
             """Simple = the level folder names; Advanced = the full file tree."""
             simple = self.browse_mode.get() == 'simple'
             self.filter_hint.set('filter files (.nsbmd, .nslbc, .nsbca, .tex, barrel, ...)')
+            self.canvas = self.model_canvas
             if simple:
                 self.btn_level_up.pack(side='left', padx=(0, 2))
                 self.btn_level_down.pack(side='left', padx=(0, 2))
                 self.filter_frame.pack_forget()
                 self.level_actions.pack(fill='x', before=self.tree_frame)
+                # Simple mode is just the level list: drop the whole tab strip
+                # (Model tab and its toolbars included) and keep the 3D
+                # viewport hidden. The separate viewer opens on double-click.
+                self.nb.pack_forget()
+                self.simple_canvas.pack_forget()
+                self.redraw()
             else:
                 self.btn_level_up.pack_forget()
                 self.btn_level_down.pack_forget()
                 self.level_actions.pack_forget()
                 self.filter_frame.pack(fill='x', before=self.tree_frame)
+                self.simple_canvas.pack_forget()
+                self.nb.pack(fill='both', expand=True)
+                self.redraw()
             self.fill_tree()
             self._update_level_buttons()
 
