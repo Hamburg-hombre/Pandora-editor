@@ -630,7 +630,13 @@ if tk is not None:
             self.sound_paths = {}
             self._sound_temp_wav = None
             self._build()
+            self.load_path_locks()
             self.set_browse_mode()
+            work = self.work_var.get().strip()
+            if work and os.path.isdir(work):
+                self.load_level_order()
+                self.fill_tree()
+                self.arm_reload(show=False)
             self.after(100, self._poll)
 
         # ------------------------------------------------------------ layout
@@ -638,15 +644,24 @@ if tk is not None:
             top = ttk.Frame(self, padding=6)
             top.pack(fill='x')
             self.rom_var, self.work_var = tk.StringVar(), tk.StringVar()
+            self.lock_rom = tk.BooleanVar(value=False)
+            self.lock_work = tk.BooleanVar(value=False)
             ttk.Label(top, text='ROM (.nds):').grid(row=0, column=0, sticky='e')
             ttk.Entry(top, textvariable=self.rom_var).grid(row=0, column=1, sticky='ew', padx=4)
             ttk.Button(top, text='Browse…', command=self.pick_rom).grid(row=0, column=2)
             ttk.Button(top, text='Unpack ROM', command=self.do_unpack).grid(row=0, column=3, padx=(8, 0))
+            ttk.Checkbutton(top, text='Lock', variable=self.lock_rom,
+                            command=self.save_path_locks).grid(row=0, column=4, padx=(6, 0))
             ttk.Label(top, text='Work folder:').grid(row=1, column=0, sticky='e')
             ttk.Entry(top, textvariable=self.work_var).grid(row=1, column=1, sticky='ew', padx=4, pady=3)
             ttk.Button(top, text='Browse…', command=self.pick_work).grid(row=1, column=2)
             ttk.Button(top, text='Repack ROM…', command=self.do_repack).grid(row=1, column=3, padx=(8, 0))
+            ttk.Checkbutton(top, text='Lock', variable=self.lock_work,
+                            command=self.save_path_locks).grid(row=1, column=4, padx=(6, 0))
             top.columnconfigure(1, weight=1)
+            self._loading_paths = False
+            self.rom_var.trace_add('write', lambda *_a: self.save_path_locks())
+            self.work_var.trace_add('write', lambda *_a: self.save_path_locks())
 
             # Pack the log before the body: a short window then shrinks the file
             # tree/viewport instead of pushing the log below the window edge.
@@ -1965,6 +1980,50 @@ if tk is not None:
 
             self.run_job(job, after=self.fill_tree)
 
+        def _paths_file(self):
+            return os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                'viewer3d_data', '_pandora_paths.json')
+
+        def save_path_locks(self):
+            """Remember the current paths and which ones should auto-load."""
+            if getattr(self, '_loading_paths', False):
+                return
+            import json
+            try:
+                path = self._paths_file()
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                with open(path, 'w', encoding='utf-8') as f:
+                    json.dump({'rom': self.rom_var.get(),
+                               'work': self.work_var.get(),
+                               'lock_rom': bool(self.lock_rom.get()),
+                               'lock_work': bool(self.lock_work.get())}, f, indent=2)
+            except Exception as e:
+                self.log('could not save the path locks: %s' % e)
+
+        def load_path_locks(self):
+            """Auto-fill locked ROM/work paths; clear a lock whose path is gone."""
+            import json
+            self._loading_paths = True
+            try:
+                saved = json.load(open(self._paths_file(), encoding='utf-8'))
+            except Exception:
+                saved = {}
+            changed = False
+            for key, var, lock in (('rom', self.rom_var, self.lock_rom),
+                                   ('work', self.work_var, self.lock_work)):
+                if saved.get('lock_' + key):
+                    path = saved.get(key) or ''
+                    if path and os.path.exists(path):
+                        var.set(path)
+                        lock.set(True)
+                    else:
+                        lock.set(False)
+                        self.log('locked %s path no longer exists; lock cleared.' % key)
+                        changed = True
+            self._loading_paths = False
+            if changed:
+                self.save_path_locks()
+
         def _level_order_file(self):
             return os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                 'viewer3d_data', '_level_order.json')
@@ -2018,13 +2077,10 @@ if tk is not None:
                 order = saved.get('order') or []
                 base_lower = {n.lower() for n in self.level_order_base}
                 saved_lower = {n.lower() for n in order}
-                # Work with only a work folder (no ROM) is keyed by that folder.
-                matches = bool(order) and (
-                    (rom and os.path.abspath(rom) == saved.get('rom')) or
-                    (not rom and work and os.path.abspath(work) == saved.get('work')) or
-                    (work and os.path.abspath(work) == saved.get('work') and
-                     saved.get('rom') in ('', None)))
-                if matches and base_lower.issubset(saved_lower):
+                # The order file is global.  Accept it whenever it contains
+                # every level in the current work folder, regardless of which
+                # of ROM / work is locked this session.
+                if order and base_lower.issubset(saved_lower):
                     self.level_order = list(order)
                     # Levels in the saved order that are not in the ROM table
                     # are appended ones; restore the pending append list.
