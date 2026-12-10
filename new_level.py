@@ -19,7 +19,8 @@ import nitro
 import nitro_append
 import nitro_write
 
-BLANK_FILES = ('CodeStrings.CHR', 'Objects.LP', 'Global.ROO', 'room_textures.nsbtx')
+BLANK_FILES = ('CodeStrings.CHR', 'Objects.LP', 'Global.ROO',
+               'room_textures.nsbtx', 'Script.NSLBC')
 PLACEHOLDER_ROOM = 'ROOM01'
 
 
@@ -27,9 +28,20 @@ class NewLevelError(Exception):
     pass
 
 
-def blank_chr():
-    """Header-only CodeStrings.CHR: version 1, no names."""
-    return struct.pack('<HHHHI', 1, 0, 0, 0xCCCC, 0)
+def blank_chr(names=('DM',)):
+    """A minimal CodeStrings.CHR with at least one name.
+
+    A zero-name file works in DeSmuME but makes the game fail to load the
+    level in melonds / on hardware - the engine indexes name 0 at boot.
+    """
+    names = list(names) or ['DM']
+    blob = b''.join(n.encode('latin-1') + b'\x00' for n in names)
+    offs, p = [], 0
+    for n in names:
+        offs.append(p)
+        p += len(n) + 1
+    return (struct.pack('<HHHHI', 1, len(names), len(blob), 0xCCCC, 0) +
+            struct.pack('<%dI' % len(offs), *offs) + blob)
 
 
 def blank_lp():
@@ -106,11 +118,22 @@ def create_level(work, name, log=print):
     if not name or '/' in name or '\\' in name or name in ('.', '..'):
         raise NewLevelError('invalid level folder name %r' % name)
     os.makedirs(folder)
+    # The engine also needs a level script file; an empty CHR alone fails on
+    # melonds/hardware.  Copy the smallest real script from the work folder.
+    script = None
+    for root, _ds, fs in os.walk(os.path.join(work, 'Levels')):
+        if 'Script.NSLBC' in fs:
+            cand = os.path.join(root, 'Script.NSLBC')
+            if script is None or os.path.getsize(cand) < os.path.getsize(script):
+                script = cand
+    if script is None:
+        raise NewLevelError('no Script.NSLBC found in the work folder')
     files = {
         'CodeStrings.CHR': blank_chr(),
         'Objects.LP': blank_lp(),
         'Global.ROO': blank_roo(),
         'room_textures.nsbtx': blank_nsbtx(os.path.join(work, 'Levels')),
+        'Script.NSLBC': open(script, 'rb').read(),
     }
     for fn, data in files.items():
         with open(os.path.join(folder, fn), 'wb') as f:

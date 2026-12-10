@@ -22,7 +22,9 @@ Workflow
      boots. Only swaps that can be made without disturbing other ARM9 bytes are allowed; if a
      pair cannot be patched safely the repack is refused with an error. Test in an emulator.
    - "Add level" immediately creates <work>/Levels/N_0_NewLevel with four blank files
-     (CodeStrings.CHR, Objects.LP, Global.ROO, room_textures.nsbtx) - no popup, no template copy.
+     (CodeStrings.CHR with one name, Objects.LP, Global.ROO, room_textures.nsbtx,
+     Script.NSLBC) - no popup, no template copy. The CHR name and NSLBC are needed for
+     melonds / real hardware; a zero-name CHR loads in DeSmuME only.
      Repack appends a 25th table slot and raises the game's campaign cap (three `cmp #6`
      immediates in the ARM9 boot stub), so no existing level is lost. Confirmed in the emulator:
      the blank level boots, and a new game without a script still starts at Fort Knox.
