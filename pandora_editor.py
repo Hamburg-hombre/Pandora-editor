@@ -604,7 +604,7 @@ if tk is not None:
             self.level_order = []          # Simple-mode order; written to the ROM on Repack
             self.level_order_base = []     # the order in the original ROM
             self.level_install = None      # (slot index, new folder name) on Repack
-            self.level_append = None       # new folder name for an appended slot on Repack
+            self.level_appends = []        # new folder names for appended slots on Repack
             modebar = ttk.Frame(left)
             modebar.pack(fill='x', pady=(0, 3))
             for mode, label in (('simple', 'Simple'), ('advanced', 'Advanced')):
@@ -1689,12 +1689,13 @@ if tk is not None:
             install = self.level_install
             if install:
                 self.log('Repack will install %s at level slot %d.' % (install[1], install[0]))
-            if self.level_append:
-                self.log('Repack will append %s as a new level slot.' % self.level_append)
+            appends = list(self.level_appends)
+            if appends:
+                self.log('Repack will append new level slots: %s' % ', '.join(appends))
             self.run_job(lambda: nds_repack.repack_ex(rom, work, out, self.log,
                                                       level_order=order,
                                                       level_slot_path=install,
-                                                      level_append=self.level_append))
+                                                      level_append=appends))
 
         # ---------------------------------------------------------------- tree
         def set_browse_mode(self):
@@ -1783,13 +1784,14 @@ if tk is not None:
                                              log=self.log)
             except Exception as e:
                 return messagebox.showerror('Rename level', str(e))
-            if self.level_append and self.level_append.lower() == old.lower():
-                self.level_append = name
+            was_append = any(n.lower() == old.lower() for n in self.level_appends)
+            self.level_appends = [name if n.lower() == old.lower() else n
+                                  for n in self.level_appends]
             slot = next((k for k, s in enumerate(self.level_order)
                          if s.lower() == old.lower()), -1)
             if slot >= 0:
                 self.level_order[slot] = name
-                if not (self.level_append and self.level_append.lower() == name.lower()):
+                if not was_append:
                     self.level_install = (slot, name)
                     self.log('Repack will update the ROM path for slot %d.' % slot)
             self.save_level_order()
@@ -1905,13 +1907,16 @@ if tk is not None:
             """Remember the chosen order so it survives closing the editor."""
             import json
             rom = self.rom_var.get().strip()
-            if not rom or not self.level_order:
+            work = self.work_var.get().strip()
+            if not (rom or work) or not self.level_order:
                 return
             try:
                 path = self._level_order_file()
                 os.makedirs(os.path.dirname(path), exist_ok=True)
                 with open(path, 'w', encoding='utf-8') as f:
-                    json.dump({'rom': os.path.abspath(rom),
+                    json.dump({'rom': os.path.abspath(rom) if rom else '',
+                               'work': os.path.abspath(work) if work else '',
+                               'appends': list(self.level_appends),
                                'order': self.level_order}, f, indent=2)
             except Exception as e:
                 self.log('could not save the level order: %s' % e)
@@ -1944,12 +1949,29 @@ if tk is not None:
             self.level_order = list(self.level_order_base)
             try:
                 saved = json.load(open(self._level_order_file(), encoding='utf-8'))
-                if (os.path.abspath(rom) == saved.get('rom') and
-                        set(saved.get('order') or ()) == set(self.level_order)):
-                    self.level_order = list(saved['order'])
+                order = saved.get('order') or []
+                base_lower = {n.lower() for n in self.level_order_base}
+                saved_lower = {n.lower() for n in order}
+                # Work with only a work folder (no ROM) is keyed by that folder.
+                matches = bool(order) and (
+                    (rom and os.path.abspath(rom) == saved.get('rom')) or
+                    (not rom and work and os.path.abspath(work) == saved.get('work')) or
+                    (work and os.path.abspath(work) == saved.get('work') and
+                     saved.get('rom') in ('', None)))
+                if matches and base_lower.issubset(saved_lower):
+                    self.level_order = list(order)
+                    # Levels in the saved order that are not in the ROM table
+                    # are appended ones; restore the pending append list.
+                    extras = [n for n in order if n.lower() not in base_lower]
+                    extras = [n for n in extras
+                              if os.path.isdir(os.path.join(work, 'Levels', n))]
+                    self.level_appends = extras or [
+                        n for n in (saved.get('appends') or [])
+                        if os.path.isdir(os.path.join(work, 'Levels', n))]
             except Exception:
                 pass
             self._update_level_buttons()
+            self.fill_simple_panel()
 
         def _update_level_buttons(self):
             simple = self.browse_mode.get() == 'simple'
@@ -1972,8 +1994,9 @@ if tk is not None:
 
         def reset_level_order(self):
             self.level_order = list(self.level_order_base)
-            if self.level_append and self.level_append not in self.level_order:
-                self.level_order.append(self.level_append)
+            for name in self.level_appends:
+                if name not in self.level_order:
+                    self.level_order.append(name)
             self.save_level_order()
             self.fill_tree()
             self.log('level order reset to the original ROM order. Repack to apply.')
@@ -1987,9 +2010,9 @@ if tk is not None:
             lv = os.path.join(work, 'Levels')
             if not os.path.isdir(lv):
                 return messagebox.showerror('Add level', 'No Levels folder in the work folder.')
-            if self.level_append:
-                return messagebox.showinfo('Add level',
-                                           'A new level (%s) is already waiting for Repack.' % self.level_append)
+            if len(self.level_appends) >= 7:
+                return messagebox.showerror(
+                    'Add level', 'Only seven new slots can be appended (the ARM9 path area is finite).')
             import new_level
             names = [d for d in os.listdir(lv) if os.path.isdir(os.path.join(lv, d))]
             i = 9
@@ -2000,7 +2023,7 @@ if tk is not None:
                 new_level.create_level(work, name, log=self.log)
             except Exception as e:
                 return messagebox.showerror('Add level', 'Could not create the level:\n%s' % e)
-            self.level_append = name
+            self.level_appends.append(name)
             self.level_order.append(name)
             self.save_level_order()
             self.log('appended a blank level %s at position %d/%d. Repack will add its ROM '
@@ -2035,8 +2058,8 @@ if tk is not None:
                 return messagebox.showerror('Remove level', 'Could not remove it:\n%s' % e)
             if self.level_install and self.level_install[1].lower() == name.lower():
                 self.level_install = None
-            if self.level_append and self.level_append.lower() == name.lower():
-                self.level_append = None
+            self.level_appends = [n for n in self.level_appends
+                                  if n.lower() != name.lower()]
             self.level_order = [n for n in self.level_order if n.lower() != name.lower()]
             self.save_level_order()
             self.log('removed level folder %s (backup kept). Repack to rebuild the ROM.' % name)

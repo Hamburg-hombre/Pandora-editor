@@ -26,6 +26,8 @@ Workflow
      Repack appends a 25th table slot and raises the game's campaign cap (three `cmp #6`
      immediates in the ARM9 boot stub), so no existing level is lost. Confirmed in the emulator:
      the blank level boots, and a new game without a script still starts at Fort Knox.
+     Several can be added one after another (up to seven). The level order and pending new
+     levels are remembered between sessions, keyed by the ROM or just the work folder.
    - In Simple mode the right pane is a build panel instead of the 3D view. Select a level folder
      on the left, then:
        * "New model (.nsbmd) from OBJ…" opens the same OBJ-to-model mapping dialog as Advanced

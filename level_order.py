@@ -351,20 +351,24 @@ def append_slot(image, name, log=print):
             % (arm_tools.LEVEL_COUNT + appended, name, new_cap))
 
 
-def write_appended_arm(rom, work, name, log=print, order=None):
-    """Append a level to the work folder's ARM9 and patch it into `rom`.
+def write_appended_arm(rom, work, names, log=print, order=None):
+    """Append one or more levels to the work folder's ARM9 and patch into `rom`.
 
     If `order` is given, the whole table is rewritten in that order using the
-    same full-stream recompression, so an appended level can be moved anywhere
+    same full-stream recompression, so appended levels can be moved anywhere
     in the game's level list.
     """
     import tempfile
     from collections import defaultdict
+    if isinstance(names, str):
+        names = [names]
+    names = list(names)
     images = arm_tools.load(work)
     if 'arm9' not in images:
         raise LevelOrderError('no ARM9 binary in the work folder')
     img = images['arm9']
-    append_slot(img, name, log=log)
+    for name in names:
+        append_slot(img, name, log=log)
     if order:
         lowlen = len(img.low)
         base = arm_tools.LEVEL_TABLE_OFF
@@ -375,9 +379,10 @@ def write_appended_arm(rom, work, name, log=print, order=None):
         for i, nm in enumerate(cur):
             avail[nm.lower()].append(
                 bytes(blob[lowlen + base + stride*i: lowlen + base + stride*(i+1)]))
-        i = arm_tools.LEVEL_COUNT
-        avail[name.lower()].append(
-            bytes(blob[lowlen + base + stride*i: lowlen + base + stride*(i+1)]))
+        for k, name in enumerate(names):
+            i = arm_tools.LEVEL_COUNT + k
+            avail[name.lower()].append(
+                bytes(blob[lowlen + base + stride*i: lowlen + base + stride*(i+1)]))
         out = []
         for nm in order:
             pool = avail[nm.lower()]
