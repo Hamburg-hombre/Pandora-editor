@@ -104,12 +104,20 @@ def apply_arm(rom, order, log=print):
     decoded, origin = _stream_map(raw)
     img = _Image(decoded, arm_tools.ARM9_BODY_BASE)
     current = arm_tools.read_level_order(img)
-    if len(order) != len(current):
-        raise LevelOrderError('the new order must have exactly %d entries' % len(current))
     allowed = set(current) | set(EXTRA_PATHS)
-    if set(str(x) for x in order) - allowed:
+    unknown = set(str(x) for x in order) - allowed
+    if unknown:
         raise LevelOrderError('unknown level name(s): %s'
-                              % ', '.join(sorted(set(str(x) for x in order) - allowed)))
+                              % ', '.join(sorted(unknown)))
+    if len(order) != len(current):
+        # The saved order can be out of sync with the ROM table (e.g. a level
+        # was restored or the input ROM was repacked before).  Keep the
+        # requested order for the names it lists, then place any remaining
+        # table records after it so no level is lost or duplicated.
+        log('level order has %d names but the ROM table has %d; reconciling'
+            % (len(order), len(current)))
+        wanted = list(dict.fromkeys(str(x) for x in order))
+        order = (wanted + [n for n in current if n not in wanted])[:len(current)]
 
     recs = [arm_tools.LEVEL_TABLE_OFF + arm_tools.LEVEL_STRIDE * i
             for i in range(len(current))]
@@ -379,10 +387,8 @@ def write_appended_arm(rom, work, names, log=print, order=None):
         for i, nm in enumerate(cur):
             avail[nm.lower()].append(
                 bytes(blob[lowlen + base + stride*i: lowlen + base + stride*(i+1)]))
-        for k, name in enumerate(names):
-            i = arm_tools.LEVEL_COUNT + k
-            avail[name.lower()].append(
-                bytes(blob[lowlen + base + stride*i: lowlen + base + stride*(i+1)]))
+        # read_level_order() now includes the appended records too, so every
+        # record is already in `avail` - do not add them a second time.
         out = []
         for nm in order:
             pool = avail[nm.lower()]
@@ -407,6 +413,53 @@ def write_appended_arm(rom, work, names, log=print, order=None):
     if len(arm9) != arm_size:
         raise LevelOrderError('rebuilt ARM9 has an unexpected size')
     rom[arm_off:arm_off + arm_size] = arm9
+
+
+def reorder_full(rom, order, log=print):
+    """Rewrite the whole level table in `order` using exact recompression.
+
+    In-place literal patching only supports a few swaps and refuses anything
+    that would disturb other ARM9 bytes, which is common once extra records
+    exist.  This path needs no work folder: it edits the ROM's own ARM9.
+    """
+    arm_off, _entry, _ram, arm_size = struct.unpack_from('<IIII', rom, 0x20)
+    raw = bytes(rom[arm_off:arm_off + arm_size])
+    low, body = arm_tools.decode_full_stream(raw)
+    lowlen = len(low)
+    blob = bytearray(low + body)
+    base = arm_tools.LEVEL_TABLE_OFF
+    stride = arm_tools.LEVEL_STRIDE
+
+    class Img:
+        data = body
+        base = arm_tools.ARM9_BODY_BASE
+    cur = arm_tools.read_level_order(Img())
+    avail = {}
+    for i, nm in enumerate(cur):
+        avail.setdefault(nm.lower(), []).append(
+            bytes(blob[lowlen + base + stride*i: lowlen + base + stride*(i+1)]))
+    out = []
+    for nm in order:
+        pool = avail.get(str(nm).lower(), [])
+        if not pool:
+            raise LevelOrderError('no level record named %r' % nm)
+        out.append(pool.pop(0))
+    for nm, pool in avail.items():
+        for rec in pool:
+            out.append(rec)
+    blob[lowlen + base: lowlen + base + stride*len(out)] = b''.join(out)
+    stream_end = len(raw) - arm_tools.ARM9_FOOTER_SIZE
+    stream_start = len(raw) - (struct.unpack_from('<I', raw, len(raw)-8)[0] & 0xFFFFFF)
+    stream = arm_tools.lzss_compress_exact(bytes(blob), stream_end - stream_start)
+    rebuilt = bytearray(raw[:arm_tools.ARM9_STUB])
+    rebuilt += b'\xFF' * (stream_start - arm_tools.ARM9_STUB)
+    rebuilt += stream
+    rebuilt += b'\xFF' * arm_tools.ARM9_GAP
+    rebuilt += raw[-8:]
+    assert len(rebuilt) == arm_size, (len(rebuilt), arm_size)
+    rom[arm_off:arm_off + arm_size] = rebuilt
+    log('level table rewritten in the requested order (%d records) via full recompression'
+        % len(out))
 
 
 def path_capacity(rom, slot):

@@ -530,10 +530,17 @@ LEVEL_COUNT = 24
 
 
 def read_level_order(image):
-    """Folder names from the ARM9 level table, in game order."""
+    """Folder names from the ARM9 level table, in game order.
+
+    The retail ROM has 24 records, but repacked ROMs can have appended ones.
+    Read until the pointer stops being a valid "/levels/" path instead of
+    assuming LEVEL_COUNT.
+    """
     out = []
-    for i in range(LEVEL_COUNT):
+    for i in range(64):
         off = LEVEL_TABLE_OFF + LEVEL_STRIDE * i
+        if off + LEVEL_STRIDE > len(image.data):
+            break
         ptr = struct.unpack_from('<I', image.data, off)[0]
         so = ptr - image.base
         if not (0 <= so < len(image.data)):

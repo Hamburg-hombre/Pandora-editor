@@ -3,7 +3,7 @@
 Files that fit their original slot are patched in place; larger files are appended
 to the end of the ROM and the FAT is updated. Header CRC and ROM size are fixed up.
 usage: nds_repack.py <original.nds> <extracted_dir> <out.nds>"""
-import sys, os, struct
+import sys, os, struct, shutil
 from nds_unpack import read_nds
 import level_order as levelmod
 
@@ -82,6 +82,9 @@ def repack_ex(orig, folder, out, log=print, level_order=None, level_slot_path=No
     if work == set(files):
         if not extra:
             return repack(orig, folder, out, log=log)
+        # No filesystem change, but the ARM9 still needs patching: start from
+        # a copy of the original ROM so `out` exists.
+        shutil.copyfile(orig, out)
         result = dict(added=[], removed=[])
     else:
         import nds_fs
@@ -89,7 +92,11 @@ def repack_ex(orig, folder, out, log=print, level_order=None, level_slot_path=No
     if extra:
         rom = bytearray(open(out, 'rb').read())
         if level_order and not level_append:
-            levelmod.apply_arm(rom, level_order, log=log)
+            try:
+                levelmod.apply_arm(rom, level_order, log=log)
+            except levelmod.LevelOrderError as e:
+                log('in-place reorder failed (%s); using full recompression' % e)
+                levelmod.reorder_full(rom, level_order, log=log)
         if level_slot_path:
             slot, name = level_slot_path
             levelmod.set_slot_path(rom, slot, name, log=log)
