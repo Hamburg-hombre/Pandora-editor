@@ -38,6 +38,11 @@ Workflow
      "Folder" renames the level folder on disk (and its prefixed files) immediately and updates
      the ROM path on Repack; "In-game title" sets the title line of the level's
      <name>_Mission_Eng.txt (keeps the file's line endings, backup is kept).
+   - The build panel's "Position" field moves the selected level to that number: the level
+     already there and everything after it shift one position lower. Out-of-range numbers are
+     clamped to the first/last position. The ▲/▼ arrows at the top of Simple mode still step one
+     position at a time. Repack writes the full table in that order, including newly added
+     levels. Confirmed: moving a new level to position 1 makes a new game start there.
    - "Remove level" moves the selected folder to <work>/_backup/Levels. Repack then rebuilds the
      ROM filesystem without it. Removing a level leaves its table slot pointing at the missing
      folder, so repoint that slot at another level with ▲/▼.

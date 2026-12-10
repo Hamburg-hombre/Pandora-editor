@@ -88,13 +88,14 @@ def repack_ex(orig, folder, out, log=print, level_order=None, level_slot_path=No
         result = nds_fs.rebuild(orig, folder, out, log=log)
     if extra:
         rom = bytearray(open(out, 'rb').read())
-        if level_order:
+        if level_order and not level_append:
             levelmod.apply_arm(rom, level_order, log=log)
         if level_slot_path:
             slot, name = level_slot_path
             levelmod.set_slot_path(rom, slot, name, log=log)
         if level_append:
-            levelmod.write_appended_arm(rom, folder, level_append, log=log)
+            levelmod.write_appended_arm(rom, folder, level_append,
+                                        order=level_order, log=log)
         struct.pack_into('<H', rom, 0x15E, crc16(bytes(rom[:0x15E])))
         open(out, 'wb').write(rom)
     return result

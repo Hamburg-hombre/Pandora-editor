@@ -754,6 +754,17 @@ if tk is not None:
                 self.simple_panel, text='New collision (.cvhm) from OBJ…',
                 command=self.do_new_collision, state='disabled')
             self.btn_new_collision.pack(fill='x', pady=3)
+            mf = ttk.Frame(self.simple_panel)
+            mf.pack(fill='x', pady=(6, 0))
+            ttk.Label(mf, text='Position:').pack(side='left')
+            self.simple_pos_var = tk.StringVar()
+            self.simple_pos_field = ttk.Entry(
+                mf, textvariable=self.simple_pos_var, width=5)
+            self.simple_pos_field.pack(side='left', padx=(6, 4))
+            self.simple_pos_field.bind('<Return>', lambda _e: self.do_set_position())
+            ttk.Button(mf, text='Apply', command=self.do_set_position).pack(side='left')
+            self.simple_pos_label = ttk.Label(mf, foreground='#606060', text='')
+            self.simple_pos_label.pack(side='left', padx=(10, 0))
             ttk.Label(self.simple_panel, foreground='#606060', text=(
                 'The model is named after the OBJ and uses the same OBJ -> .nsbmd '
                 'flow as Advanced mode. The collision is named after the OBJ; '
@@ -1731,6 +1742,15 @@ if tk is not None:
             state = 'normal' if folder else 'disabled'
             self.btn_new_model.configure(state=state)
             self.btn_new_collision.configure(state=state)
+            name = os.path.basename(folder) if folder else ''
+            idx = next((i for i, n in enumerate(self.level_order)
+                        if n.lower() == name.lower()), -1)
+            self.simple_pos_field.configure(
+                state='normal' if idx >= 0 else 'disabled')
+            self.simple_pos_var.set(str(idx + 1) if idx >= 0 else '')
+            self.simple_pos_label.configure(
+                text=('of %d' % len(self.level_order)) if idx >= 0
+                     else ('not in the level table' if folder else ''))
             if folder:
                 self.simple_name_var.set(os.path.basename(folder))
                 import glob
@@ -1765,12 +1785,14 @@ if tk is not None:
                 return messagebox.showerror('Rename level', str(e))
             if self.level_append and self.level_append.lower() == old.lower():
                 self.level_append = name
-            else:
-                slot = next((k for k, s in enumerate(self.level_order)
-                             if s.lower() == old.lower()), -1)
-                if slot >= 0:
+            slot = next((k for k, s in enumerate(self.level_order)
+                         if s.lower() == old.lower()), -1)
+            if slot >= 0:
+                self.level_order[slot] = name
+                if not (self.level_append and self.level_append.lower() == name.lower()):
                     self.level_install = (slot, name)
                     self.log('Repack will update the ROM path for slot %d.' % slot)
+            self.save_level_order()
             self.log('renamed %s -> %s' % (old, name))
             self.fill_tree()
             for item in self.tree.get_children():
@@ -1793,6 +1815,41 @@ if tk is not None:
                 new_level.set_mission_title(folder, self.simple_title_var.get(), log=self.log)
             except Exception as e:
                 return messagebox.showerror('Level title', str(e))
+
+        def do_set_position(self):
+            """Move the selected level to the entered position, shifting others down."""
+            folder = self._simple_level_folder()
+            if not folder:
+                return
+            name = os.path.basename(folder)
+            idxs = [i for i, n in enumerate(self.level_order)
+                    if n.lower() == name.lower()]
+            if not idxs:
+                return messagebox.showinfo('Level position',
+                                           '%s is not in the level table.' % name)
+            try:
+                want = int(self.simple_pos_var.get().strip())
+            except ValueError:
+                messagebox.showerror('Level position', 'Enter a whole number.')
+                self.fill_simple_panel()
+                return
+            self.level_order = [n for i, n in enumerate(self.level_order)
+                                if i not in idxs]
+            at = max(0, min(want - 1, len(self.level_order)))
+            for k in range(len(idxs)):
+                self.level_order.insert(min(at + k, len(self.level_order)), name)
+            self.save_level_order()
+            self.fill_tree()
+            for iid in self.tree.get_children():
+                if self.tree.item(iid, 'text') == name:
+                    self.tree.selection_set(iid)
+                    self.tree.see(iid)
+                    break
+            self.fill_simple_panel()
+            self._update_level_buttons()
+            self.log('level %s moved to position %d/%d. Repack to apply.'
+                     % (name, at + 1, len(self.level_order)))
+            self.info.set('Level table changed - Repack the ROM to apply it.')
 
         def do_new_model(self):
             folder = self._simple_level_folder()
@@ -1915,6 +1972,8 @@ if tk is not None:
 
         def reset_level_order(self):
             self.level_order = list(self.level_order_base)
+            if self.level_append and self.level_append not in self.level_order:
+                self.level_order.append(self.level_append)
             self.save_level_order()
             self.fill_tree()
             self.log('level order reset to the original ROM order. Repack to apply.')
@@ -1942,8 +2001,11 @@ if tk is not None:
             except Exception as e:
                 return messagebox.showerror('Add level', 'Could not create the level:\n%s' % e)
             self.level_append = name
-            self.log('appended a blank level %s. Repack will add its ROM table slot; use the '
-                     'Simple-mode controls to build models and collision.' % name)
+            self.level_order.append(name)
+            self.save_level_order()
+            self.log('appended a blank level %s at position %d/%d. Repack will add its ROM '
+                     'table slot; use the Simple-mode controls to build models and collision.'
+                     % (name, len(self.level_order), len(self.level_order)))
             self.fill_tree()
             self.fill_simple_panel()
 
@@ -1975,6 +2037,8 @@ if tk is not None:
                 self.level_install = None
             if self.level_append and self.level_append.lower() == name.lower():
                 self.level_append = None
+            self.level_order = [n for n in self.level_order if n.lower() != name.lower()]
+            self.save_level_order()
             self.log('removed level folder %s (backup kept). Repack to rebuild the ROM.' % name)
             messagebox.showinfo(
                 'Remove level',
@@ -2018,6 +2082,7 @@ if tk is not None:
                      'Repack to write the change into ARM9.' % (name, j + 1, len(self.level_order)))
             self.info.set('Level table changed - Repack the ROM to apply it.')
             self._update_level_buttons()
+            self.fill_simple_panel()
 
         def _fill_level_list(self, root, flt):
             """Simple mode: show only the folder names under <work folder>/Levels."""

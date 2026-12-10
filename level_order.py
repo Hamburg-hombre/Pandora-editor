@@ -351,14 +351,45 @@ def append_slot(image, name, log=print):
             % (arm_tools.LEVEL_COUNT + appended, name, new_cap))
 
 
-def write_appended_arm(rom, work, name, log=print):
-    """Append a level to the work folder's ARM9 and patch it into `rom`."""
+def write_appended_arm(rom, work, name, log=print, order=None):
+    """Append a level to the work folder's ARM9 and patch it into `rom`.
+
+    If `order` is given, the whole table is rewritten in that order using the
+    same full-stream recompression, so an appended level can be moved anywhere
+    in the game's level list.
+    """
     import tempfile
+    from collections import defaultdict
     images = arm_tools.load(work)
     if 'arm9' not in images:
         raise LevelOrderError('no ARM9 binary in the work folder')
     img = images['arm9']
     append_slot(img, name, log=log)
+    if order:
+        lowlen = len(img.low)
+        base = arm_tools.LEVEL_TABLE_OFF
+        stride = arm_tools.LEVEL_STRIDE
+        blob = bytearray(bytes(img.low) + bytes(img.data))
+        cur = arm_tools.read_level_order(img)
+        avail = defaultdict(list)
+        for i, nm in enumerate(cur):
+            avail[nm.lower()].append(
+                bytes(blob[lowlen + base + stride*i: lowlen + base + stride*(i+1)]))
+        i = arm_tools.LEVEL_COUNT
+        avail[name.lower()].append(
+            bytes(blob[lowlen + base + stride*i: lowlen + base + stride*(i+1)]))
+        out = []
+        for nm in order:
+            pool = avail[nm.lower()]
+            if not pool:
+                raise LevelOrderError('no level record named %r' % nm)
+            out.append(pool.pop(0))
+        if any(pool for pool in avail.values()):
+            raise LevelOrderError('the level order does not list every level record')
+        blob[lowlen + base: lowlen + base + stride*len(out)] = b''.join(out)
+        img.low = bytearray(blob[:lowlen])
+        img.data = bytearray(blob[lowlen:])
+        log('level table written in the requested order (%d records)' % len(out))
     fd, tmp = tempfile.mkstemp(suffix='.bin')
     os.close(fd)
     try:
