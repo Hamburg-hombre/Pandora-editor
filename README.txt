@@ -13,6 +13,9 @@ Workflow
   - The left panel starts in "Simple" mode, which lists only the level folder names under
     <work folder>/Levels (1_0_FortKnox, MP_Funhouse, ...). Picking a name only highlights it for
     now; press "Advanced" to get the full file tree and open the files inside a level.
+  - The "Lock" checkboxes beside the ROM and work-folder fields make those paths auto-load the next
+    time Pandora opens (stored in viewer3d_data/_pandora_paths.json). Browse still works while
+    locked. A locked path that no longer exists is cleared on startup.
   - The filter box narrows whatever list is showing (level names in Simple, file names in Advanced).
    - Simple mode also has ▲ / ▼ buttons to move the selected level earlier/later and "Reset order".
      This reorders the game's own level table in ARM9 (24 records at ARM9+0x4E2D0, each holding a
