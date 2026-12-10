@@ -495,6 +495,68 @@ if tk is not None:
             self.result = (self.mode.get(), off)
             self.destroy()
 
+    class RestoreLevelDialog(tk.Toplevel):
+        """Pick a backed-up level folder to restore."""
+        def __init__(self, parent, names):
+            super().__init__(parent)
+            self.title('Restore level')
+            self.transient(parent)
+            self.resizable(False, False)
+            self.result = None
+            ttk.Label(self, text='Select a level to restore from _backup/Levels:',
+                      padding=(12, 8, 12, 0)).pack(anchor='w')
+            f = ttk.Frame(self, padding=12)
+            f.pack(fill='both', expand=True)
+            self.listbox = tk.Listbox(f, height=min(12, max(3, len(names))),
+                                      exportselection=False)
+            for n in names:
+                self.listbox.insert('end', n)
+            self.listbox.select_set(0)
+            sb = ttk.Scrollbar(f, command=self.listbox.yview)
+            self.listbox.configure(yscrollcommand=sb.set)
+            self.listbox.pack(side='left', fill='both', expand=True)
+            sb.pack(side='right', fill='y')
+            self.listbox.bind('<Double-1>', lambda _e: self.ok())
+            bar = ttk.Frame(self, padding=(0, 0, 12, 12))
+            bar.pack(fill='x')
+            ttk.Button(bar, text='Cancel', command=self.destroy).pack(side='right')
+            ttk.Button(bar, text='Restore', command=self.ok).pack(
+                side='right', padx=(0, 6))
+            self.grab_set()
+            self.focus_set()
+            parent.wait_window(self)
+
+        def ok(self):
+            sel = self.listbox.curselection()
+            if sel:
+                self.result = self.listbox.get(sel[0])
+            self.destroy()
+
+    class RestoreConflictDialog(tk.Toplevel):
+        """Ask how to restore a level whose name is already in use."""
+        def __init__(self, parent, name):
+            super().__init__(parent)
+            self.title('Restore level')
+            self.transient(parent)
+            self.resizable(False, False)
+            self.result = None
+            ttk.Label(self, text='%s already exists in the work folder.' % name,
+                      padding=(16, 12, 16, 4)).pack(anchor='w')
+            bar = ttk.Frame(self, padding=(12, 8, 12, 12))
+            bar.pack(fill='x')
+            ttk.Button(bar, text='Cancel', command=self.destroy).pack(side='right')
+            ttk.Button(bar, text='New name',
+                       command=lambda: self.choose('new')).pack(side='right', padx=(0, 6))
+            ttk.Button(bar, text='Replace',
+                       command=lambda: self.choose('replace')).pack(side='right', padx=(0, 6))
+            self.grab_set()
+            self.focus_set()
+            parent.wait_window(self)
+
+        def choose(self, result):
+            self.result = result
+            self.destroy()
+
     class App(tk.Tk):
         def __init__(self):
             super().__init__()
@@ -633,6 +695,10 @@ if tk is not None:
             self.btn_level_del = ttk.Button(self.level_actions, text='Remove level',
                                             command=self.remove_level, state='disabled')
             self.btn_level_del.pack(side='left')
+            self.btn_level_restore = ttk.Button(
+                self.level_actions, text='Restore level',
+                command=self.restore_level, state='disabled')
+            self.btn_level_restore.pack(side='left', padx=(4, 0))
             self.btn_level_reset = ttk.Button(self.level_actions, text='Reset order',
                                               command=self.reset_level_order, state='disabled')
             self.btn_level_reset.pack(side='left', padx=(6, 0))
@@ -1987,6 +2053,11 @@ if tk is not None:
                 state='normal' if simple and self.level_order != self.level_order_base else 'disabled')
             self.btn_level_add.configure(state='normal' if simple else 'disabled')
             work = self.work_var.get().strip()
+            backup = os.path.join(work, '_backup', 'Levels')
+            has_backup = os.path.isdir(backup) and any(
+                os.path.isdir(os.path.join(backup, d)) for d in os.listdir(backup))
+            self.btn_level_restore.configure(
+                state='normal' if simple and has_backup else 'disabled')
             can_remove = bool(name and os.path.isdir(
                 os.path.join(work, 'Levels', name)))
             self.btn_level_del.configure(
@@ -2044,10 +2115,6 @@ if tk is not None:
             src = os.path.join(work, 'Levels', name)
             if not os.path.isdir(src):
                 return
-            if not messagebox.askyesno('Remove level',
-                                       'Remove %s from the work folder? Its files are moved '
-                                       'to _backup/Levels/%s.' % (name, name)):
-                return
             dst = os.path.join(work, '_backup', 'Levels', name)
             try:
                 os.makedirs(os.path.dirname(dst), exist_ok=True)
@@ -2063,12 +2130,56 @@ if tk is not None:
             self.level_order = [n for n in self.level_order if n.lower() != name.lower()]
             self.save_level_order()
             self.log('removed level folder %s (backup kept). Repack to rebuild the ROM.' % name)
-            messagebox.showinfo(
-                'Remove level',
-                'The folder was removed from the work folder. Repack rebuilds the ROM '
-                'filesystem without it. The ARM9 level table still references it, so '
-                'you should point that slot at another level with the order buttons.')
             self.fill_tree()
+            self._update_level_buttons()
+
+        def restore_level(self):
+            """Move a level folder back from _backup/Levels."""
+            if self.browse_mode.get() != 'simple':
+                return
+            work = self.work_var.get().strip()
+            backup = os.path.join(work, '_backup', 'Levels')
+            if not os.path.isdir(backup):
+                return messagebox.showinfo('Restore level', 'No backed-up levels found.')
+            names = sorted(d for d in os.listdir(backup)
+                           if os.path.isdir(os.path.join(backup, d)))
+            if not names:
+                return messagebox.showinfo('Restore level', 'No backed-up levels found.')
+            dlg = RestoreLevelDialog(self, names)
+            if not dlg.result:
+                return
+            name = dlg.result
+            src = os.path.join(backup, name)
+            dst = os.path.join(work, 'Levels', name)
+            if os.path.exists(dst):
+                dlg = RestoreConflictDialog(self, name)
+                if not dlg.result:
+                    return
+                if dlg.result == 'new':
+                    i = 1
+                    while os.path.exists(dst + '_restored' + (str(i) if i > 1 else '')):
+                        i += 1
+                    dst += '_restored' + (str(i) if i > 1 else '')
+            try:
+                if os.path.isdir(dst):
+                    shutil.rmtree(dst)
+                shutil.move(src, dst)
+            except Exception as e:
+                return messagebox.showerror('Restore level', 'Could not restore it:\n%s' % e)
+            restored = os.path.basename(dst)
+            if restored not in self.level_order:
+                self.level_order.append(restored)
+                self.save_level_order()
+            self.log('restored %s from _backup/Levels%s.'
+                     % (restored, '' if restored == name else ' as %s' % restored))
+            self.fill_tree()
+            for iid in self.tree.get_children():
+                if self.tree.item(iid, 'text') == restored:
+                    self.tree.selection_set(iid)
+                    self.tree.see(iid)
+                    break
+            self.fill_simple_panel()
+            self._update_level_buttons()
 
         def move_level(self, delta):
             """Swap the selected level with its neighbour in Simple mode."""

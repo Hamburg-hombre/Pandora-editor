@@ -50,6 +50,9 @@ Workflow
    - "Remove level" moves the selected folder to <work>/_backup/Levels. Repack then rebuilds the
      ROM filesystem without it. Removing a level leaves its table slot pointing at the missing
      folder, so repoint that slot at another level with ▲/▼.
+   - "Restore level" lists folders in <work>/_backup/Levels and moves the chosen one back. If the
+     name is taken it asks whether to replace it or restore under a new name. Restored levels are
+     appended to the level order.
   - The progress bar and log box stay pinned to the bottom of the window; if the window is short,
     the file list and the tabs get shorter instead of the log disappearing.
   - The small ↻ button on a tab's toolbar reloads that file from disk; hover it for a tooltip.
