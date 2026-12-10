@@ -495,61 +495,6 @@ if tk is not None:
             self.result = (self.mode.get(), off)
             self.destroy()
 
-    class AddLevelDialog(tk.Toplevel):
-        """Ask for a template, a folder name and whether to append a new slot."""
-        def __init__(self, parent, names, slots, default_name='9_0_NewLevel'):
-            super().__init__(parent)
-            self.title('Add level')
-            self.transient(parent)
-            self.resizable(False, False)
-            self.result = None
-            f = ttk.Frame(self, padding=12)
-            f.pack(fill='both', expand=True)
-            ttk.Label(f, text='Copy which level?').grid(row=0, column=0, sticky='w')
-            self.template = ttk.Combobox(f, values=names, state='readonly', width=28)
-            self.template.current(0)
-            self.template.grid(row=0, column=1, padx=(8, 0), pady=4)
-            ttk.Label(f, text='Name for the new level:').grid(row=1, column=0, sticky='w')
-            self.name = tk.StringVar(value=default_name)
-            ttk.Entry(f, textvariable=self.name, width=28).grid(
-                row=1, column=1, padx=(8, 0), pady=4)
-            ttk.Label(f, text='Replace which level slot?').grid(row=2, column=0, sticky='w')
-            self.slot = ttk.Combobox(f, values=slots, state='readonly', width=28)
-            self.slot.current(0)
-            self.slot.grid(row=2, column=1, padx=(8, 0), pady=4)
-            self.append = tk.BooleanVar(value=False)
-            ttk.Checkbutton(f, text='Append a new slot (keeps all existing levels)',
-                            variable=self.append, command=self._toggle).grid(
-                                row=3, column=0, columnspan=2, sticky='w', pady=(6, 0))
-            self.hint = ttk.Label(f, foreground='#606060', text=(
-                'The new level takes that slot (the game has a fixed table).\n'
-                'Keep the name no longer than the slot\'s original name.'))
-            self.hint.grid(row=4, column=1, sticky='w', padx=(8, 0))
-            bar = ttk.Frame(f)
-            bar.grid(row=5, column=0, columnspan=2, sticky='e', pady=(12, 0))
-            ttk.Button(bar, text='Cancel', command=self.destroy).pack(side='right')
-            ttk.Button(bar, text='Add', command=self.ok).pack(side='right', padx=(0, 6))
-            self.bind('<Return>', lambda _e: self.ok())
-            self.grab_set()
-            self.focus_set()
-            parent.wait_window(self)
-
-        def _toggle(self):
-            state = 'disabled' if self.append.get() else 'readonly'
-            self.slot.configure(state=state)
-            self.hint.configure(text=(
-                'Adds a 25th table slot and raises the campaign cap, so no\n'
-                'existing level is lost. The name must be 30 characters or less.'
-                if self.append.get() else
-                'The new level takes that slot (the game has a fixed table).\n'
-                'Keep the name no longer than the slot\'s original name.'))
-
-        def ok(self):
-            self.result = (self.template.get(), self.name.get().strip(),
-                           self.slot.get(), self.append.get())
-            self.destroy()
-
-
     class App(tk.Tk):
         def __init__(self):
             super().__init__()
@@ -682,7 +627,7 @@ if tk is not None:
 
             # Simple mode: add/remove buttons.  Advanced mode: the file filter.
             self.level_actions = ttk.Frame(left)
-            self.btn_level_add = ttk.Button(self.level_actions, text='Add level…',
+            self.btn_level_add = ttk.Button(self.level_actions, text='Add level',
                                             command=self.add_level, state='disabled')
             self.btn_level_add.pack(side='left', padx=(0, 4))
             self.btn_level_del = ttk.Button(self.level_actions, text='Remove level',
@@ -795,6 +740,44 @@ if tk is not None:
             # Reserved for an in-editor 3D preview; hidden in Simple mode.
             self.simple_canvas = tk.Canvas(right, background='#202428', highlightthickness=0)
             bind_view(self.simple_canvas)
+            # Simple mode controls replace the viewport entirely.
+            self.simple_panel = ttk.Frame(right, padding=12)
+            self.simple_level_label = ttk.Label(
+                self.simple_panel, text='Select a level folder on the left.',
+                font=('TkDefaultFont', 11, 'bold'))
+            self.simple_level_label.pack(anchor='w', pady=(0, 8))
+            self.btn_new_model = ttk.Button(
+                self.simple_panel, text='New model (.nsbmd) from OBJ…',
+                command=self.do_new_model, state='disabled')
+            self.btn_new_model.pack(fill='x', pady=3)
+            self.btn_new_collision = ttk.Button(
+                self.simple_panel, text='New collision (.cvhm) from OBJ…',
+                command=self.do_new_collision, state='disabled')
+            self.btn_new_collision.pack(fill='x', pady=3)
+            ttk.Label(self.simple_panel, foreground='#606060', text=(
+                'The model is named after the OBJ and uses the same OBJ -> .nsbmd '
+                'flow as Advanced mode. The collision is named after the OBJ; '
+                'its bounds become a room in Global.ROO.'),
+                wraplength=620, justify='left').pack(anchor='w', pady=(10, 0))
+            nf = ttk.LabelFrame(self.simple_panel, text=' Level names ', padding=8)
+            nf.pack(fill='x', pady=(10, 0))
+            ttk.Label(nf, text='Folder:').grid(row=0, column=0, sticky='w')
+            self.simple_name_var = tk.StringVar()
+            e_name = ttk.Entry(nf, textvariable=self.simple_name_var, width=30)
+            e_name.grid(row=0, column=1, sticky='w', padx=(6, 4))
+            e_name.bind('<Return>', lambda _e: self.do_rename_level())
+            ttk.Button(nf, text='Apply', command=self.do_rename_level).grid(
+                row=0, column=2, sticky='w')
+            ttk.Label(nf, text='In-game title:').grid(row=1, column=0, sticky='w', pady=(6, 0))
+            self.simple_title_var = tk.StringVar()
+            e_title = ttk.Entry(nf, textvariable=self.simple_title_var, width=30)
+            e_title.grid(row=1, column=1, sticky='w', padx=(6, 4), pady=(6, 0))
+            e_title.bind('<Return>', lambda _e: self.do_set_title())
+            ttk.Button(nf, text='Apply', command=self.do_set_title).grid(
+                row=1, column=2, sticky='w', pady=(6, 0))
+            self.simple_status = ttk.Label(self.simple_panel, foreground='#606060',
+                                           text='', wraplength=620, justify='left')
+            self.simple_status.pack(anchor='w', pady=(8, 0))
 
             # ---- texture tab
             tt = ttk.Frame(self.nb)
@@ -1713,22 +1696,149 @@ if tk is not None:
                 self.btn_level_down.pack(side='left', padx=(0, 2))
                 self.filter_frame.pack_forget()
                 self.level_actions.pack(fill='x', before=self.tree_frame)
-                # Simple mode is just the level list: drop the whole tab strip
-                # (Model tab and its toolbars included) and keep the 3D
-                # viewport hidden. The separate viewer opens on double-click.
+                # Simple mode is the level list plus the new-file controls.
                 self.nb.pack_forget()
                 self.simple_canvas.pack_forget()
-                self.redraw()
+                self.simple_panel.pack(fill='both', expand=True)
+                self.fill_simple_panel()
             else:
                 self.btn_level_up.pack_forget()
                 self.btn_level_down.pack_forget()
                 self.level_actions.pack_forget()
                 self.filter_frame.pack(fill='x', before=self.tree_frame)
+                self.simple_panel.pack_forget()
                 self.simple_canvas.pack_forget()
                 self.nb.pack(fill='both', expand=True)
                 self.redraw()
             self.fill_tree()
             self._update_level_buttons()
+            self.fill_simple_panel()
+
+        def _simple_level_folder(self):
+            work = self.work_var.get().strip()
+            sel = self.tree.selection()
+            if not work or not sel:
+                return None
+            name = self.tree.item(sel[0], 'text')
+            folder = os.path.join(work, 'Levels', name)
+            return folder if os.path.isdir(folder) else None
+
+        def fill_simple_panel(self):
+            folder = self._simple_level_folder()
+            self.simple_level_label.configure(
+                text=('Selected level: %s' % os.path.basename(folder)) if folder
+                     else 'Select a level folder on the left.')
+            state = 'normal' if folder else 'disabled'
+            self.btn_new_model.configure(state=state)
+            self.btn_new_collision.configure(state=state)
+            if folder:
+                self.simple_name_var.set(os.path.basename(folder))
+                import glob
+                m = glob.glob(os.path.join(folder, '*_Mission_Eng.txt'))
+                title = ''
+                if m:
+                    lines = open(m[0], 'rb').read().decode('latin-1').splitlines()
+                    i = next((k for k, line in enumerate(lines)
+                              if line.strip().lower().startswith('objectives')), None)
+                    if i is not None:
+                        k = i - 1
+                        while k >= 0 and not lines[k].strip():
+                            k -= 1
+                        title = lines[k].strip() if k >= 0 else ''
+                    else:
+                        title = next((line.strip() for line in lines if line.strip()), '')
+                self.simple_title_var.set(title)
+
+        def do_rename_level(self):
+            folder = self._simple_level_folder()
+            if not folder:
+                return
+            name = self.simple_name_var.get().strip()
+            old = os.path.basename(folder)
+            if not name or name == old:
+                return
+            import new_level
+            try:
+                dst = new_level.rename_level(self.work_var.get().strip(), old, name,
+                                             log=self.log)
+            except Exception as e:
+                return messagebox.showerror('Rename level', str(e))
+            if self.level_append and self.level_append.lower() == old.lower():
+                self.level_append = name
+            else:
+                slot = next((k for k, s in enumerate(self.level_order)
+                             if s.lower() == old.lower()), -1)
+                if slot >= 0:
+                    self.level_install = (slot, name)
+                    self.log('Repack will update the ROM path for slot %d.' % slot)
+            self.log('renamed %s -> %s' % (old, name))
+            self.fill_tree()
+            for item in self.tree.get_children():
+                if self.tree.item(item, 'text') == name:
+                    self.tree.selection_set(item)
+                    break
+            self.fill_simple_panel()
+
+        def do_set_title(self):
+            folder = self._simple_level_folder()
+            if not folder:
+                return
+            import new_level
+            import glob
+            work = self.work_var.get().strip()
+            m = glob.glob(os.path.join(folder, '*_Mission_Eng.txt'))
+            if m:
+                backup_file(work, m[0])
+            try:
+                new_level.set_mission_title(folder, self.simple_title_var.get(), log=self.log)
+            except Exception as e:
+                return messagebox.showerror('Level title', str(e))
+
+        def do_new_model(self):
+            folder = self._simple_level_folder()
+            if not folder:
+                return
+            obj = filedialog.askopenfilename(
+                title='OBJ for a new .nsbmd in %s' % os.path.basename(folder),
+                filetypes=[('Wavefront OBJ', '*.obj'), ('All files', '*.*')])
+            if not obj:
+                return
+            import new_level
+            work = self.work_var.get().strip()
+            try:
+                info = new_level.analyze_model(work, folder, obj, log=self.log)
+            except Exception as e:
+                return messagebox.showerror('New model', 'Could not read the OBJ:\n%s' % e)
+            dlg = MapDialog(self, info)
+            if dlg.result is None:
+                return
+            mapping, import_tex, disable_bb = dlg.result
+
+            def job():
+                out, rep = new_level.create_model(work, folder, obj, mapping=mapping,
+                                                  import_textures=import_tex,
+                                                  disable_billboards=disable_bb,
+                                                  log=self.log)
+                self.log('new model: %s' % out)
+
+            self.run_job(job, after=self.fill_tree)
+
+        def do_new_collision(self):
+            folder = self._simple_level_folder()
+            if not folder:
+                return
+            obj = filedialog.askopenfilename(
+                title='OBJ for a new .cvhm in %s' % os.path.basename(folder),
+                filetypes=[('Wavefront OBJ', '*.obj'), ('All files', '*.*')])
+            if not obj:
+                return
+            import new_level
+
+            def job():
+                out = new_level.add_collision(folder, obj, log=self.log)
+                self.log('new collision: %s' % out)
+
+            self.run_job(job, after=self.fill_tree)
 
         def _level_order_file(self):
             return os.path.join(os.path.dirname(os.path.abspath(__file__)),
@@ -1811,64 +1921,31 @@ if tk is not None:
             self._update_level_buttons()
 
         def add_level(self):
-            """Copy an existing level folder to a new name in the work folder."""
+            """Append a bare new level slot (no dialog, no copied template)."""
             if self.browse_mode.get() != 'simple':
                 return
             work = self.work_var.get().strip()
             lv = os.path.join(work, 'Levels')
             if not os.path.isdir(lv):
                 return messagebox.showerror('Add level', 'No Levels folder in the work folder.')
-            names = sorted(d for d in os.listdir(lv) if os.path.isdir(os.path.join(lv, d)))
-            if not names:
-                return messagebox.showerror('Add level', 'There are no levels to copy.')
+            if self.level_append:
+                return messagebox.showinfo('Add level',
+                                           'A new level (%s) is already waiting for Repack.' % self.level_append)
+            import new_level
+            names = [d for d in os.listdir(lv) if os.path.isdir(os.path.join(lv, d))]
             i = 9
             while '%d_0_NewLevel' % i in names:
                 i += 1
-            slots = [s for s in self.level_order
-                     if any(x.lower() == s.lower() for x in names)]
-            if not slots:
-                return messagebox.showerror('Add level', 'Could not read the game level table.')
-            dlg = AddLevelDialog(self, names, slots, default_name='%d_0_NewLevel' % i)
-            if not dlg.result:
-                return
-            template, name, slot_name, append = dlg.result
-            if template not in names or not name:
-                return
-            if name in names or os.sep in name or '/' in name or name in ('.', '..'):
-                return messagebox.showerror('Add level', 'That folder name is not available.')
-            slot = -1
-            if not append:
-                slot = next((k for k, s in enumerate(self.level_order)
-                             if s.lower() == slot_name.lower()), -1)
-                if slot < 0:
-                    return messagebox.showerror('Add level', 'Pick a level slot to replace.')
-            elif len('/levels/' + name) > 30:
-                return messagebox.showerror('Add level', 'Appended level names max 22 characters.')
-            if append and self.level_append:
-                return messagebox.showerror('Add level', 'An appended level is already pending.')
+            name = '%d_0_NewLevel' % i
             try:
-                shutil.copytree(os.path.join(lv, template), os.path.join(lv, name))
+                new_level.create_level(work, name, log=self.log)
             except Exception as e:
-                return messagebox.showerror('Add level', 'Could not copy the level:\n%s' % e)
-            if append:
-                self.level_append = name
-                self.log('copied level %s -> %s; Repack will append it as a new slot.'
-                         % (template, name))
-                messagebox.showinfo(
-                    'Add level',
-                    'Repack will add a 25th level slot and raise the campaign cap, so all\n'
-                    'existing levels are kept. The new level is reached by progressing\n'
-                    'through the campaign (a DeSmuME write hook can jump straight to it).')
-            else:
-                self.level_install = (slot, name)
-                self.log('copied level %s -> %s; Repack will install it at slot %s (%s).'
-                         % (template, name, slot, slot_name))
-                messagebox.showinfo(
-                    'Add level',
-                    'The new level will replace slot %s when you Repack.\n'
-                    'If the name is longer than that slot\'s original name, Repack will fail - '
-                    'use a shorter name.' % slot_name)
+                return messagebox.showerror('Add level', 'Could not create the level:\n%s' % e)
+            self.level_append = name
+            self.log('appended a blank level %s. Repack will add its ROM table slot; use the '
+                     'Simple-mode controls to build models and collision.' % name)
             self.fill_tree()
+            self.fill_simple_panel()
 
         def remove_level(self):
             """Move a level folder out of the work folder (kept under _backup)."""
@@ -2017,6 +2094,7 @@ if tk is not None:
 
         def on_select(self, _e=None):
             self._update_level_buttons()
+            self.fill_simple_panel()
             sel = self.tree.selection()
             if not sel or sel[0] not in self.tree_paths:
                 return

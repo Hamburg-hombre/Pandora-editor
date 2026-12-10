@@ -21,17 +21,23 @@ Workflow
      compressed stream in place (two bytes for the Fort Knox/Hong Kong swap), so the ROM still
      boots. Only swaps that can be made without disturbing other ARM9 bytes are allowed; if a
      pair cannot be patched safely the repack is refused with an error. Test in an emulator.
-   - "Add level…" picks a template from a dropdown, names a new folder in <work>/Levels, and
-     chooses a level slot to replace. Repack adds the folder's files to the ROM (FAT/FNT rebuild)
-     and rewrites that slot's path in ARM9 in place, so the new level is playable. The folder name
-     must be no longer than the replaced level's name (the path string has a fixed byte slot).
-     A confirmed emulator test installed a new level at slot 0 and loaded it on a new game.
-   - Tick "Append a new slot (keeps all existing levels)" to add a 25th level instead: Repack
-     writes a contiguous 25th record and raises the game's campaign cap (three `cmp #6`
-     immediates in the ARM9 boot stub), so no existing level is lost and the new level is part
-     of normal progression. Appended names max 22 characters. Confirmed in the emulator: the
-     new level loads (with a DeSmuME write hook forcing index 24) and an untouched new game
-     still starts at Fort Knox.
+   - "Add level" immediately creates <work>/Levels/N_0_NewLevel with four blank files
+     (CodeStrings.CHR, Objects.LP, Global.ROO, room_textures.nsbtx) - no popup, no template copy.
+     Repack appends a 25th table slot and raises the game's campaign cap (three `cmp #6`
+     immediates in the ARM9 boot stub), so no existing level is lost. Confirmed in the emulator:
+     the blank level boots, and a new game without a script still starts at Fort Knox.
+   - In Simple mode the right pane is a build panel instead of the 3D view. Select a level folder
+     on the left, then:
+       * "New model (.nsbmd) from OBJ…" opens the same OBJ-to-model mapping dialog as Advanced
+         mode. The model is named after the OBJ; MTL Kd colours become per-face vertex colours
+         (hard edges) and map_Kd images go into the level's .nsbtx.
+       * "New collision (.cvhm) from OBJ…" creates <OBJ stem>.CVHM and adds/renames a room in
+         Global.ROO using the collision's bounding box, so collision works in game.
+     Both write into the selected folder; Repack adds the files to the ROM. Emulator-confirmed.
+   - The "Level names" section edits two things independently, applied with Enter or Apply:
+     "Folder" renames the level folder on disk (and its prefixed files) immediately and updates
+     the ROM path on Repack; "In-game title" sets the title line of the level's
+     <name>_Mission_Eng.txt (keeps the file's line endings, backup is kept).
    - "Remove level" moves the selected folder to <work>/_backup/Levels. Repack then rebuilds the
      ROM filesystem without it. Removing a level leaves its table slot pointing at the missing
      folder, so repoint that slot at another level with ▲/▼.

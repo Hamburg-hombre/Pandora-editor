@@ -1,0 +1,382 @@
+#!/usr/bin/env python3
+"""Create a bare level folder and populate it from OBJ files.
+
+A new level folder starts with only the four files the game needs to accept a
+level: CodeStrings.CHR, Objects.LP, Global.ROO and room_textures.nsbtx.  The
+Simple-mode controls then turn an OBJ into a .nsbmd and a .cvhm, and keep
+Global.ROO in sync so the collision has a room box to run in.
+"""
+import os
+import struct
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+
+import collision
+import nitro
+import nitro_append
+import nitro_write
+
+BLANK_FILES = ('CodeStrings.CHR', 'Objects.LP', 'Global.ROO', 'room_textures.nsbtx')
+PLACEHOLDER_ROOM = 'ROOM01'
+
+
+class NewLevelError(Exception):
+    pass
+
+
+def blank_chr():
+    """Header-only CodeStrings.CHR: version 1, no names."""
+    return struct.pack('<HHHHI', 1, 0, 0, 0xCCCC, 0)
+
+
+def blank_lp():
+    """Header-only Objects.LP: version 6, no reserved ids, no records."""
+    return struct.pack('<HHI', 6, 0, 0)
+
+
+def _box_raw(bmin, bmax):
+    return struct.pack('<6i',
+                       collision._roo_fixed(bmin[0]), collision._roo_fixed(bmin[1]),
+                       collision._roo_fixed(bmin[2]), collision._roo_fixed_hi(bmax[0]),
+                       collision._roo_fixed_hi(bmax[1]), collision._roo_fixed_hi(bmax[2]))
+
+
+def build_roo(rooms):
+    """Build a version-4 Global.ROO from [(name, bmin, bmax, doors)]."""
+    n = len(rooms)
+    if not 1 <= n < 256:
+        raise NewLevelError('a Global.ROO needs 1..255 rooms')
+    out = bytearray(struct.pack('<HHHH', 4, n, 0, 0))
+    out += _box_raw(rooms[0][1], rooms[0][2])
+    names = bytearray()
+    offs = []
+    for name, bmin, bmax, doors in rooms:
+        enc = (name or 'ROOM').encode('latin-1')[:15] + b'\x00'
+        offs.append(len(names))
+        names += enc
+    for i, (name, bmin, bmax, doors) in enumerate(rooms):
+        out += struct.pack('<II', (int(doors) << 24) | offs[i], 0)
+        if i < n - 1:
+            out += _box_raw(rooms[i + 1][1], rooms[i + 1][2])
+    out += names
+    return bytes(out)
+
+
+def blank_roo():
+    """A valid one-room Global.ROO, matching the shop levels' header layout."""
+    b = (-8.0, -8.0, -8.0)
+    return build_roo([(PLACEHOLDER_ROOM, b, (8.0, 8.0, 8.0), 0)])
+
+
+def blank_nsbtx(levels_dir):
+    """An empty BTX0/TEX0 bank, built from a real level's TEX0 header."""
+    source = None
+    for root, _ds, fs in os.walk(levels_dir):
+        for f in fs:
+            if f.lower() == 'room_textures.nsbtx':
+                source = os.path.join(root, f)
+                break
+        if source:
+            break
+    if not source:
+        raise NewLevelError('no room_textures.nsbtx found to use as a TEX0 template')
+    data = open(source, 'rb').read()
+    t = nitro.NSBTX(data)
+    if t.tex is None:
+        raise NewLevelError('the template .nsbtx has no TEX0 block')
+    o = next((struct.unpack_from('<I', data, 0x10 + 4 * i)[0]
+              for i in range(struct.unpack_from('<H', data, 0x0E)[0])
+              if data[struct.unpack_from('<I', data, 0x10 + 4 * i)[0]:][:4] == b'TEX0'), None)
+    if o is None:
+        raise NewLevelError('could not locate the template TEX0 block')
+    specs, pal_specs, header, total, _b = nitro_append._parse_tex0(data, o)
+    del specs, pal_specs
+    new_tex0 = nitro_append._tex0_from_specs(([], []), header)
+    return nitro_append.replace_tex0(data, new_tex0, o, total)
+
+
+def create_level(work, name, log=print):
+    """Create <work>/Levels/<name> with just the four blank files."""
+    folder = os.path.join(work, 'Levels', name)
+    if os.path.exists(folder):
+        raise NewLevelError('%s already exists' % name)
+    if not name or '/' in name or '\\' in name or name in ('.', '..'):
+        raise NewLevelError('invalid level folder name %r' % name)
+    os.makedirs(folder)
+    files = {
+        'CodeStrings.CHR': blank_chr(),
+        'Objects.LP': blank_lp(),
+        'Global.ROO': blank_roo(),
+        'room_textures.nsbtx': blank_nsbtx(os.path.join(work, 'Levels')),
+    }
+    for fn, data in files.items():
+        with open(os.path.join(folder, fn), 'wb') as f:
+            f.write(data)
+    log('created %s with %s' % (name, ', '.join(sorted(files))))
+    return folder
+
+
+def read_roo_rooms(roo_path):
+    """Return a room list [(name, bmin, bmax, doors)] from a Global.ROO."""
+    r = collision.Roo(open(roo_path, 'rb').read(), roo_path)
+    return [(rm['name'], tuple(rm['box'][:3]), tuple(rm['box'][3:]),
+             rm.get('portal_count', 0)) for rm in r.rooms]
+
+
+def add_room(roo_path, name, bmin, bmax, log=print):
+    """Rename the placeholder room (first use) or append a new room."""
+    rooms = read_roo_rooms(roo_path)
+    if rooms and rooms[0][0] == PLACEHOLDER_ROOM:
+        rooms[0] = (name, tuple(bmin), tuple(bmax), 0)
+        log('Global.ROO: named the placeholder room %s and set its box' % name)
+    else:
+        rooms.append((name, tuple(bmin), tuple(bmax), 0))
+        log('Global.ROO: added room %d (%s) with a box from the collision' % (len(rooms), name))
+    with open(roo_path, 'wb') as f:
+        f.write(build_roo(rooms))
+
+
+def rename_level(work, old, new, log=print):
+    """Rename a level folder on disk (and its prefixed files)."""
+    if not new or new in ('.', '..') or '/' in new or '\\' in new:
+        raise NewLevelError('invalid level folder name %r' % new)
+    base = os.path.join(work, 'Levels')
+    src, dst = os.path.join(base, old), os.path.join(base, new)
+    if not os.path.isdir(src):
+        raise NewLevelError('no such level folder: %s' % old)
+    if os.path.exists(dst):
+        raise NewLevelError('%s already exists' % new)
+    os.rename(src, dst)
+    for fn in os.listdir(dst):
+        if fn.startswith(old + '_'):
+            os.rename(os.path.join(dst, fn),
+                      os.path.join(dst, new + fn[len(old):]))
+    log('renamed level folder %s -> %s' % (old, new))
+    return dst
+
+
+def set_mission_title(folder, title, log=print):
+    """Set the title line of the level's _Mission_Eng.txt (keeps line endings)."""
+    import glob
+    title = title.strip()
+    if not title:
+        raise NewLevelError('the title cannot be empty')
+    files = glob.glob(os.path.join(folder, '*_Mission_Eng.txt'))
+    path = files[0] if files else os.path.join(
+        folder, os.path.basename(folder) + '_Mission_Eng.txt')
+    data = open(path, 'rb').read() if os.path.isfile(path) else b''
+    text = data.decode('latin-1')
+    nl = '\r\n' if '\r\n' in text else '\n'
+    lines = text.splitlines()
+    idx = next((i for i, line in enumerate(lines)
+                if line.strip().lower().startswith('objectives')), None)
+    if idx is not None:
+        pos = idx - 1
+        while pos >= 0 and not lines[pos].strip():
+            pos -= 1
+        if pos < 0:
+            pos = 0
+    else:
+        pos = next((i for i, line in enumerate(lines) if line.strip()), 0)
+    if lines:
+        lines[pos] = title
+    else:
+        lines = ['', '', title]
+    with open(path, 'wb') as f:
+        f.write((nl.join(lines) + nl).encode('latin-1'))
+    log('set mission title in %s to %r' % (os.path.basename(path), title))
+    return path
+
+
+def _smallest_model(work):
+    """The smallest single-model .nsbmd in the work folder (our scaffold)."""
+    best = None
+    for root, _ds, fs in os.walk(os.path.join(work, 'Levels')):
+        for f in fs:
+            if not f.lower().endswith('.nsbmd'):
+                continue
+            p = os.path.join(root, f)
+            try:
+                if len(nitro.NSBMD(open(p, 'rb').read()).models) != 1:
+                    continue
+            except Exception:
+                continue
+            sz = os.path.getsize(p)
+            if best is None or sz < best[0]:
+                best = (sz, p)
+    if not best:
+        raise NewLevelError('no usable .nsbmd found in the work folder')
+    return best[1]
+
+
+def _mtl_colors(obj_path):
+    """material name -> (r, g, b) floats from the MTL's Kd lines."""
+    import nitro_write
+    obj = nitro_write.parse_obj(obj_path)
+    colors = {}
+    for lib in obj.mtllibs:
+        p = os.path.join(obj.dir, lib)
+        if not os.path.isfile(p):
+            continue
+        cur = None
+        for line in open(p, encoding='utf-8', errors='replace'):
+            q = line.split()
+            if not q:
+                continue
+            if q[0].lower() == 'newmtl' and len(q) > 1:
+                cur = q[1]
+            elif q[0].lower() == 'kd' and cur and len(q) >= 4:
+                try:
+                    colors[cur] = tuple(float(x) for x in q[1:4])
+                except ValueError:
+                    pass
+    return colors, obj
+
+
+def _obj_with_colors(obj_path, colors):
+    """Write a temp OBJ beside the original with MTL Kd colours on v lines.
+
+    Keeping it beside the original lets relative mtllib/map_Kd paths resolve,
+    so the usual texture import still works.  Returns (path, cleanup).
+    """
+    import tempfile
+    obj = colors[1]
+    pal = colors[0]
+    fd, out = tempfile.mkstemp(prefix='_pandora_colors_', suffix='.obj',
+                               dir=os.path.dirname(os.path.abspath(obj_path)))
+    os.close(fd)
+    member = None
+    for _name, faces in obj.objs.items():
+        for _mat, corners in faces:
+            if corners and corners[0] and corners[0][1] is not None:
+                member = True
+    with open(out, 'w', encoding='utf-8') as f:
+        for lib in obj.mtllibs:
+            f.write('mtllib %s\n' % lib)
+        index = 0
+        uv_index = 0
+        for name, faces in obj.objs.items():
+            f.write('o %s\n' % name)
+            for mat, corners in faces:
+                col = pal.get(mat, (1.0, 1.0, 1.0))
+                f.write('usemtl %s\n' % (mat or 'default'))
+                for k in range(1, len(corners) - 1):
+                    parts = []
+                    for c in (corners[0], corners[k], corners[k + 1]):
+                        v = obj.V[c[0]]
+                        index += 1
+                        f.write('v %.6f %.6f %.6f %.4f %.4f %.4f\n' %
+                                (v[0], v[1], v[2], col[0], col[1], col[2]))
+                        s = str(index)
+                        if member:
+                            if c[1] is not None and obj.VT[c[1]]:
+                                uv_index += 1
+                                uv = obj.VT[c[1]]
+                                f.write('vt %.6f %.6f\n' % (uv[0], uv[1]))
+                                s += '/%d' % uv_index
+                            else:
+                                s += '/'
+                        parts.append(s)
+                    f.write('f %s\n' % ' '.join(parts))
+    return out
+
+
+def _vertex_color_flag(data):
+    """Ensure the single shape's display list accepts vertex colours."""
+    m = nitro.NSBMD(data).models[0]
+    ss = m.pos + m.shp_o
+    ents = nitro.parse_dict(data, ss)
+    if not ents:
+        return data
+    entry_tbl = ss + struct.unpack_from('<H', data, ss + 6)[0] + 4
+    off = ss + struct.unpack_from('<I', data, entry_tbl)[0]
+    fl = struct.unpack_from('<I', data, off + 4)[0]
+    if fl & 2:
+        return data
+    out = bytearray(data)
+    struct.pack_into('<I', out, off + 4, fl | 2)
+    return bytes(out)
+
+
+def analyze_model(work, folder, obj_path, log=print):
+    """Same analysis as the Advanced-mode Replace-with-OBJ dialog."""
+    import nitro_write
+    nsbtx_path = os.path.join(folder, 'room_textures.nsbtx')
+    shared = nitro.NSBTX(open(nsbtx_path, 'rb').read()).tex
+    scaffold = _smallest_model(work)
+    return nitro_write.analyze_replace(scaffold, obj_path, shared_tex=shared)
+
+
+def create_model(work, folder, obj_path, mapping=None, import_textures=True,
+                 disable_billboards=True, log=print):
+    """Create <OBJ stem>.nsbmd from an OBJ, no template chosen by the user.
+
+    Starts from the smallest valid single-model file as an internal scaffold
+    and runs the same geometry replacement as the Advanced-mode "Replace with
+    any OBJ" button.  MTL Kd colours are attached to the vertices, and texture
+    images from map_Kd are appended to the level's .nsbtx.
+    """
+    import tempfile
+    stem = os.path.splitext(os.path.basename(obj_path))[0]
+    nsbtx_path = os.path.join(folder, 'room_textures.nsbtx')
+    scaffold = _smallest_model(work)
+    fd, tmp = tempfile.mkstemp(suffix='.nsbmd')
+    os.close(fd)
+    tmp_obj = None
+    try:
+        with open(tmp, 'wb') as f:
+            f.write(_vertex_color_flag(open(scaffold, 'rb').read()))
+        pal = _mtl_colors(obj_path)
+        if pal[0]:
+            tmp_obj = _obj_with_colors(obj_path, pal)
+            source_obj = tmp_obj
+        else:
+            source_obj = obj_path
+        shared = nitro.NSBTX(open(nsbtx_path, 'rb').read()).tex
+        files, rep = nitro_write.replace_model(
+            tmp, source_obj, mapping=mapping, import_textures=import_textures,
+            shared_tex=shared, shared_path=nsbtx_path, log=log,
+            disable_billboards=disable_billboards)
+        data = files.get(tmp)
+        if data is None:
+            raise NewLevelError('the model writer returned no data')
+        out = os.path.join(folder, stem + '.nsbmd')
+        with open(out, 'wb') as f:
+            f.write(data)
+        for p, blob in files.items():
+            if p == tmp:
+                continue
+            with open(p, 'wb') as f:
+                f.write(blob)
+        log('created %s from %s (%d triangles, %d shapes)'
+            % (os.path.basename(out), os.path.basename(obj_path),
+               rep.get('total_tris', 0), rep.get('slots_used', 0)))
+        return out, rep
+    finally:
+        if os.path.isfile(tmp):
+            os.remove(tmp)
+        if tmp_obj and os.path.isfile(tmp_obj):
+            os.remove(tmp_obj)
+
+
+def add_collision(folder, obj_path, log=print):
+    """Generate <OBJ stem>.cvhm from an OBJ and add/rename its Global.ROO room."""
+    stem = os.path.splitext(os.path.basename(obj_path))[0]
+    out = os.path.join(folder, stem + '.CVHM')
+    coll, info = collision.generate_from_obj(obj_path, target_path=None,
+                                             mode='as-is', log=log)
+    bmin, bmax = coll.bounds()
+    if bmin is None:
+        raise NewLevelError('the generated collision has no geometry')
+    os.makedirs(folder, exist_ok=True)
+    with open(out, 'wb') as f:
+        f.write(collision.build_bytes(coll))
+    roo = os.path.join(folder, 'Global.ROO')
+    if os.path.isfile(roo):
+        add_room(roo, stem.upper(), bmin, bmax, log=log)
+    log('created %s (%d triangles), room box %s..%s'
+        % (os.path.basename(out), info['tris'], bmin, bmax))
+    return out

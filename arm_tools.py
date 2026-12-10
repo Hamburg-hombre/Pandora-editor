@@ -302,12 +302,24 @@ def lzss_compress_exact(data, target, chain_depth=256):
     while remaining > 0 and i < len(entries):
         t, bs = entries[i]
         if t[0] == 'R':
-            L = t[3]; dn = L - 1
-            delta = dn + ((n + dn + 7) // 8 - (n + 7) // 8) - 1
+            L = t[3]
+            if L >= 4:
+                # emit one literal, then a shorter ref for the remaining bytes
+                off = (((t[1] & 0x0F) << 8) | t[2]) + 3
+                nl = L - 1
+                val = ((nl - 3) << 4) | (((off - 3) >> 8) & 0x0F)
+                b2 = (off - 3) & 0xFF
+                new = [(('L', bs[0]), bytes((bs[0],))),
+                       (('R', val, b2, nl), bs[1:])]
+                dn, dr = 1, 0
+            else:
+                new = [(('L', b), bytes((b,))) for b in bs]
+                dn, dr = L - 1, -1
+            delta = dn + dr + ((n + dn + 7) // 8 - (n + 7) // 8)
             if 0 < delta <= remaining:
-                entries[i:i + 1] = [(('L', b), bytes((b,))) for b in bs]
-                n += dn; refs -= 1; remaining -= delta
-                i += L
+                entries[i:i + 1] = new
+                n += dn; refs += dr; remaining -= delta
+                i += len(new)
                 continue
         i += 1
     if remaining:
