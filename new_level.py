@@ -7,6 +7,7 @@ Simple-mode controls then turn an OBJ into a .nsbmd and a .cvhm, and keep
 Global.ROO in sync so the collision has a room box to run in.
 """
 import os
+import shutil
 import struct
 import sys
 
@@ -214,6 +215,55 @@ def set_mission_title(folder, title, log=print):
     return path
 
 
+def _source_model_for_obj(work, obj_path, log=print):
+    """Find the model an OBJ was exported from, via its usemtl names.
+
+    Pandora's OBJ export bakes each material's UV scale/offset into the UVs and
+    names the MTL entries "<model>_<material>".  Using that source model as
+    the scaffold keeps the material transforms, so textures map correctly.
+    Returns (nsbmd_path, level_folder) or None.
+    """
+    import nitro_write
+    try:
+        obj = nitro_write.parse_obj(obj_path)
+        mats = set()
+        for _name, faces in obj.objs.items():
+            for mat, _corners in faces:
+                if mat:
+                    mats.add(mat)
+    except Exception:
+        return None
+    if not mats:
+        return None
+    levels = os.path.join(work, 'Levels')
+    if not os.path.isdir(levels):
+        return None
+    best = None
+    for root, _ds, fs in os.walk(levels):
+        for f in fs:
+            if not f.lower().endswith('.nsbmd'):
+                continue
+            stem = os.path.splitext(f)[0].lower() + '_'
+            # Match against the real filename, so names such as
+            # FK_heli_ground resolve to FK_heli.nsbmd.
+            prefixed = [m for m in mats if m.lower().startswith(stem)]
+            if not prefixed:
+                continue
+            try:
+                n = nitro.NSBMD(open(os.path.join(root, f), 'rb').read())
+                names = {mt['name'].lower() for mt in n.models[0].materials}
+            except Exception:
+                continue
+            hits = sum(1 for m in prefixed if m.lower()[len(stem):] in names)
+            if best is None or hits > best[0]:
+                best = (hits, os.path.join(root, f), root)
+    if best and best[0]:
+        log('using source model %s as the scaffold (%d matching material(s))'
+            % (os.path.basename(best[1]), best[0]))
+        return best[1], best[2]
+    return None
+
+
 def _smallest_model(work):
     """The smallest single-model .nsbmd in the work folder (our scaffold)."""
     best = None
@@ -346,9 +396,32 @@ def create_model(work, folder, obj_path, mapping=None, import_textures=True,
     import tempfile
     stem = os.path.splitext(os.path.basename(obj_path))[0]
     nsbtx_path = os.path.join(folder, 'room_textures.nsbtx')
-    scaffold = _smallest_model(work)
-    fd, tmp = tempfile.mkstemp(suffix='.nsbmd')
-    os.close(fd)
+    source = _source_model_for_obj(work, obj_path, log=log)
+    if source:
+        scaffold, source_folder = source
+        src_tex = os.path.join(source_folder, 'room_textures.nsbtx')
+        # Only seed an empty bank.  Re-copying on every import would wipe
+        # textures appended by earlier models in the same level, leaving
+        # those models white.
+        have = 0
+        if os.path.isfile(nsbtx_path):
+            try:
+                have = len(nitro.NSBTX(open(nsbtx_path, 'rb').read()).tex.textures)
+            except Exception:
+                have = 0
+        if not have and os.path.isfile(src_tex):
+            with open(src_tex, 'rb') as f:
+                tex_data = f.read()
+            with open(nsbtx_path, 'wb') as f:
+                f.write(tex_data)
+            log('seeded the texture bank from %s' % os.path.basename(source_folder))
+    else:
+        scaffold = _smallest_model(work)
+    # Keep the scaffold's basename: replace_model() matches usemtl names
+    # "<model>_<material>" against os.path.basename(scaffold).  A random temp
+    # name makes every group look new and appends wrong textures/palettes.
+    tmpdir = tempfile.mkdtemp(prefix='pandora_model_')
+    tmp = os.path.join(tmpdir, os.path.basename(scaffold))
     tmp_obj = None
     try:
         with open(tmp, 'wb') as f:
@@ -381,8 +454,7 @@ def create_model(work, folder, obj_path, mapping=None, import_textures=True,
                rep.get('total_tris', 0), rep.get('slots_used', 0)))
         return out, rep
     finally:
-        if os.path.isfile(tmp):
-            os.remove(tmp)
+        shutil.rmtree(tmpdir, ignore_errors=True)
         if tmp_obj and os.path.isfile(tmp_obj):
             os.remove(tmp_obj)
 

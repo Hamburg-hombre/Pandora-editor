@@ -249,6 +249,11 @@ class GLView(QOpenGLWidget):
         self.dyn = self.ctx.buffer(reserve=4 * 6 * 4096, dynamic=True)
         self.dyn_vao = self.ctx.vertex_array(self.line_prog, [(self.dyn, '3f 3f', 'in_pos', 'in_col')])
 
+    def clear_cache(self):
+        """Drop GPU-side model/texture caches after files were re-imported."""
+        self._gl_models.clear()
+        self._tex_cache.clear()
+
     def _get_tex(self, batch):
         if batch.image is None:
             return None

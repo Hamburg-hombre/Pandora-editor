@@ -36,6 +36,11 @@ Workflow
    - In Simple mode the right pane is a build panel instead of the 3D view. Select a level folder
      on the left, then:
        * Both "New ... from OBJ" buttons accept multiple files at once. Models show the mapping
+         Pandora-exported OBJs reuse the source model and texture bank automatically, so the
+         material UV transforms (scale/offset/mirror) stay intact.
+         The source model is found by matching the full usemtl prefix against real .nsbmd
+         filenames (so names like FK_heli_ground work). The texture bank is seeded only when
+         models into one level does not wipe earlier textures.
          dialog once per OBJ (labelled "Model N of M"); each file is logged and a failure does
          not stop the batch. The selected level stays selected after the import.
        * "New model (.nsbmd) from OBJ…" opens the same OBJ-to-model mapping dialog as Advanced

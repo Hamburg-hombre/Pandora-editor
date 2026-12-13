@@ -806,8 +806,12 @@ class MainWindow(QMainWindow):
                 self.save()
         QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
+            # Model files may have been replaced since the last open; never
+            # reuse a cached model or texture for the same path.
+            self.model_cache.clear()
+            if hasattr(self.view, 'clear_cache'):
+                self.view.clear_cache()
             if work != self.work:
-                self.model_cache.clear()
                 self.work = work
                 p = self._env_path()
                 if p and os.path.isfile(p):
