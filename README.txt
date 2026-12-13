@@ -35,6 +35,9 @@ Workflow
      levels are remembered between sessions, keyed by the ROM or just the work folder.
    - In Simple mode the right pane is a build panel instead of the 3D view. Select a level folder
      on the left, then:
+       * Both "New ... from OBJ" buttons accept multiple files at once. Models show the mapping
+         dialog once per OBJ (labelled "Model N of M"); each file is logged and a failure does
+         not stop the batch. The selected level stays selected after the import.
        * "New model (.nsbmd) from OBJ…" opens the same OBJ-to-model mapping dialog as Advanced
          mode. The model is named after the OBJ; MTL Kd colours become per-face vertex colours
          (hard edges) and map_Kd images go into the level's .nsbtx.

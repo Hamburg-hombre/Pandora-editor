@@ -345,9 +345,9 @@ if tk is not None:
         MAXROWS = 12
         NEW = 'NEW: create own material + texture'
 
-        def __init__(self, parent, info):
+        def __init__(self, parent, info, title='Replace model with OBJ'):
             super().__init__(parent)
-            self.title('Replace model with OBJ')
+            self.title(title)
             self.result = None
             self.info = info
             self.names = []
@@ -1934,51 +1934,87 @@ if tk is not None:
                      % (name, at + 1, len(self.level_order)))
             self.info.set('Level table changed - Repack the ROM to apply it.')
 
+        def refresh_tree_keep_selection(self):
+            """Rebuild the tree without losing the current level selection."""
+            selected = [self.tree.item(i, 'text') for i in self.tree.selection()]
+            self.fill_tree()
+            for name in selected:
+                for iid in self.tree.get_children():
+                    if self.tree.item(iid, 'text') == name:
+                        self.tree.selection_add(iid)
+                        self.tree.see(iid)
+                        break
+            self.fill_simple_panel()
+            self._update_level_buttons()
+
         def do_new_model(self):
             folder = self._simple_level_folder()
             if not folder:
                 return
-            obj = filedialog.askopenfilename(
-                title='OBJ for a new .nsbmd in %s' % os.path.basename(folder),
+            objs = filedialog.askopenfilenames(
+                title='OBJ files for new .nsbmd models in %s' % os.path.basename(folder),
                 filetypes=[('Wavefront OBJ', '*.obj'), ('All files', '*.*')])
-            if not obj:
+            if not objs:
                 return
+            objs = list(objs)
             import new_level
             work = self.work_var.get().strip()
-            try:
-                info = new_level.analyze_model(work, folder, obj, log=self.log)
-            except Exception as e:
-                return messagebox.showerror('New model', 'Could not read the OBJ:\n%s' % e)
-            dlg = MapDialog(self, info)
-            if dlg.result is None:
-                return
-            mapping, import_tex, disable_bb = dlg.result
 
             def job():
-                out, rep = new_level.create_model(work, folder, obj, mapping=mapping,
-                                                  import_textures=import_tex,
-                                                  disable_billboards=disable_bb,
-                                                  log=self.log)
-                self.log('new model: %s' % out)
+                ok = 0
+                for index, obj in enumerate(objs, 1):
+                    try:
+                        info = new_level.analyze_model(work, folder, obj, log=self.log)
+                    except Exception as e:
+                        self.log('new model FAILED for %s (could not read OBJ): %s'
+                                 % (os.path.basename(obj), e))
+                        continue
+                    dlg = MapDialog(self, info, title='Model %d of %d: %s'
+                                    % (index, len(objs), os.path.basename(obj)))
+                    if dlg.result is None:
+                        self.log('new model skipped: %s' % os.path.basename(obj))
+                        continue
+                    mapping, import_tex, disable_bb = dlg.result
+                    try:
+                        out, rep = new_level.create_model(
+                            work, folder, obj, mapping=mapping,
+                            import_textures=import_tex,
+                            disable_billboards=disable_bb, log=self.log)
+                        self.log('new model: %s' % out)
+                        ok += 1
+                    except Exception as e:
+                        self.log('new model FAILED for %s: %s'
+                                 % (os.path.basename(obj), e))
+                self.log('models imported: %d/%d' % (ok, len(objs)))
 
-            self.run_job(job, after=self.fill_tree)
+            self.run_job(job, after=self.refresh_tree_keep_selection)
 
         def do_new_collision(self):
             folder = self._simple_level_folder()
             if not folder:
                 return
-            obj = filedialog.askopenfilename(
-                title='OBJ for a new .cvhm in %s' % os.path.basename(folder),
+            objs = filedialog.askopenfilenames(
+                title='OBJ files for new .cvhm collision in %s' % os.path.basename(folder),
                 filetypes=[('Wavefront OBJ', '*.obj'), ('All files', '*.*')])
-            if not obj:
+            if not objs:
                 return
+            objs = list(objs)
             import new_level
+            self.log('importing %d collision file(s)' % len(objs))
 
             def job():
-                out = new_level.add_collision(folder, obj, log=self.log)
-                self.log('new collision: %s' % out)
+                ok = 0
+                for obj in objs:
+                    try:
+                        out = new_level.add_collision(folder, obj, log=self.log)
+                        self.log('new collision: %s' % out)
+                        ok += 1
+                    except Exception as e:
+                        self.log('new collision FAILED for %s: %s'
+                                 % (os.path.basename(obj), e))
+                self.log('collision files imported: %d/%d' % (ok, len(objs)))
 
-            self.run_job(job, after=self.fill_tree)
+            self.run_job(job, after=self.refresh_tree_keep_selection)
 
         def _paths_file(self):
             return os.path.join(os.path.dirname(os.path.abspath(__file__)),

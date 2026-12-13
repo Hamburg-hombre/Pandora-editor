@@ -328,7 +328,8 @@ def analyze_model(work, folder, obj_path, log=print):
     """Same analysis as the Advanced-mode Replace-with-OBJ dialog."""
     import nitro_write
     nsbtx_path = os.path.join(folder, 'room_textures.nsbtx')
-    shared = nitro.NSBTX(open(nsbtx_path, 'rb').read()).tex
+    shared = (nitro.NSBTX(open(nsbtx_path, 'rb').read()).tex
+              if os.path.isfile(nsbtx_path) else None)
     scaffold = _smallest_model(work)
     return nitro_write.analyze_replace(scaffold, obj_path, shared_tex=shared)
 
@@ -358,7 +359,8 @@ def create_model(work, folder, obj_path, mapping=None, import_textures=True,
             source_obj = tmp_obj
         else:
             source_obj = obj_path
-        shared = nitro.NSBTX(open(nsbtx_path, 'rb').read()).tex
+        shared = (nitro.NSBTX(open(nsbtx_path, 'rb').read()).tex
+                  if os.path.isfile(nsbtx_path) else None)
         files, rep = nitro_write.replace_model(
             tmp, source_obj, mapping=mapping, import_textures=import_textures,
             shared_tex=shared, shared_path=nsbtx_path, log=log,
