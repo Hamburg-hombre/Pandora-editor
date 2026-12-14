@@ -573,6 +573,7 @@ if tk is not None:
             self.roo_room = None
             self.roo_base_view = None
             self.room_vars = [tk.StringVar() for _ in range(6)]
+            self.room_name_var = tk.StringVar()
             self.placement = None
             self.lp_sel = None           # selected LPRecord, or (path_obj, node_index), or LPPath
             self.lp_view_tris = []
@@ -990,10 +991,16 @@ if tk is not None:
             self.room_tree.bind('<Double-1>', lambda e: self.room_entries[0].focus_set())
             ttk.Button(ef, text='Apply box and save', command=self.apply_room_box).grid(
                 row=1, column=4, rowspan=2, padx=(10, 0))
+            ttk.Label(ef, text='Name').grid(row=3, column=0, sticky='e', padx=(0, 6), pady=(6, 0))
+            self.room_name_entry = ttk.Entry(ef, textvariable=self.room_name_var, width=18)
+            self.room_name_entry.grid(row=3, column=1, columnspan=2, sticky='w', pady=(6, 0))
+            ttk.Button(ef, text='Rename room and .CVHM…', command=self.rename_room).grid(
+                row=3, column=3, columnspan=2, sticky='w', padx=(8, 0), pady=(6, 0))
             ttk.Label(ef, foreground='#606060', text=(
-                'The game only runs collision inside the room the player is in, so a box must contain the '
-                'walkable area. "Apply" writes the file (a backup is kept); Repack the ROM to test it.'),
-                wraplength=780, justify='left').grid(row=3, column=0, columnspan=5, sticky='w', pady=(4, 0))
+                'The game loads <room name>.nsbmd and <room name>.cvhm from this folder, so the room name must '
+                'match those filenames. "Rename" rewrites Global.ROO and renames the matching .CVHM file '
+                '(a backup is kept); scripts referring to the old name are not updated. Repack the ROM to test.'),
+                wraplength=780, justify='left').grid(row=4, column=0, columnspan=5, sticky='w', pady=(4, 0))
 
             # ---- placement tab (Objects.LP)
             pt = ttk.Frame(self.nb)
@@ -3903,6 +3910,7 @@ if tk is not None:
             pt.delete(*pt.get_children())
             roo = self.roo
             if not roo:
+                self.room_name_var.set('')
                 return
             for p in roo.portals:
                 rooms = ' <-> '.join(str(r) for r in p['rooms']) or '-'
@@ -3929,6 +3937,7 @@ if tk is not None:
             b = self.roo.rooms[idx]['box']
             for i in range(6):
                 self.room_vars[i].set('%.3f' % b[i])
+            self.room_name_var.set(self.roo.rooms[idx]['name'] or '')
 
         def _room_entry_vals(self):
             try:
@@ -3942,6 +3951,8 @@ if tk is not None:
             vals = self._room_entry_vals()
             if vals is None:
                 return True
+            if self.room_name_var.get().strip() != (self.roo.rooms[self.roo_room]['name'] or ''):
+                return True
             return any(abs(vals[i] - self.roo.rooms[self.roo_room]['box'][i]) > 0.002 for i in range(6))
 
         def on_room_select(self, _e=None):
@@ -3953,7 +3964,7 @@ if tk is not None:
                 return
             if idx != self.roo_room and self._room_dirty():
                 room = self.roo.rooms[self.roo_room]
-                if not messagebox.askyesno('Rooms', 'Discard the box values you typed for room %s without '
+                if not messagebox.askyesno('Rooms', 'Discard the name/box values you typed for room %s without '
                                            'saving them?' % (room['name'] or self.roo_room)):
                     self.room_tree.selection_set(str(self.roo_room))
                     self._load_room_vars(self.roo_room)
@@ -4001,6 +4012,83 @@ if tk is not None:
                      % (room['name'] or '(unnamed)', os.path.basename(roo.path),
                         b[0], b[1], b[2], b[3], b[4], b[5]))
             self.log('Repack the ROM to test it. "Revert file to original" restores the old boxes.')
+
+        def rename_room(self):
+            """Rename the selected room and the .CVHM whose stem is the old name.
+
+            The game opens <room>.nsbmd / <room>.cvhm using the name from
+            Global.ROO, so a room whose name does not match its files shows a
+            blank void.  Renaming the room alone is only half the fix.
+            """
+            roo, idx = self.roo, self.roo_room
+            if roo is None or idx is None:
+                return messagebox.showinfo('Rooms', 'Select a level\'s Global.ROO file and one of its rooms first.')
+            room = roo.rooms[idx]
+            old = room['name'] or ''
+            new = self.room_name_var.get().strip()
+            if not new:
+                return messagebox.showerror('Rooms', 'Type a new room name first.')
+            if new == old:
+                return messagebox.showinfo('Rooms', 'The room already has that name.')
+            from collision import valid_room_name
+            err = valid_room_name(new)
+            if err:
+                return messagebox.showerror('Rooms', err)
+            folder = os.path.dirname(roo.path) or '.'
+            try:
+                entries = os.listdir(folder)
+            except OSError as e:
+                return messagebox.showerror('Rooms', 'Could not read the level folder:\n%s' % e)
+            # Match the old room name to a .CVHM, allowing T_/H_ two-mesh prefixes.
+            plans = []
+            for f in entries:
+                low = f.lower()
+                prefix = next((p for p in ('', 'h_', 't_')
+                               if low == p + old.lower() + '.cvhm'), None)
+                if prefix is None:
+                    continue
+                target = prefix + new + os.path.splitext(f)[1]
+                if any(x.lower() == target.lower() for x in entries if x != f):
+                    return messagebox.showerror('Rooms', '%s already exists in this folder.' % target)
+                plans.append((os.path.join(folder, f), os.path.join(folder, target), f, target))
+            has_model = any(x.lower() == new.lower() + '.nsbmd' for x in entries)
+            note = '' if has_model else (
+                '\n\nNote: there is no %s.nsbmd in this folder, so the game will still '
+                'draw nothing for this room. Name the room after the model file.' % new)
+            msg = ["Rename room '%s' to '%s'?" % (old or '(unnamed)', new)]
+            msg += ['%s  ->  %s' % (f, t) for _s, _d, f, t in plans]
+            if not plans:
+                msg.append('(no matching .CVHM file was found)')
+            msg.append('Global.ROO will be updated and backups kept.')
+            if note:
+                msg.append(note)
+            if not messagebox.askyesno('Rename room', '\n'.join(msg)):
+                return
+            work = self.work_var.get().strip()
+            try:
+                backup_file(work, roo.path)
+                for src, _dst, _f, _t in plans:
+                    backup_file(work, src)
+                if not roo.set_name(idx, new):
+                    return messagebox.showinfo('Rooms', 'Nothing changed.')
+                roo.write()
+                for src, dst, _f, _t in plans:
+                    os.rename(src, dst)
+                    if work:
+                        bsrc, bdst = backup_path(work, src), backup_path(work, dst)
+                        if os.path.isfile(bsrc):
+                            os.makedirs(os.path.dirname(bdst), exist_ok=True)
+                            shutil.copy2(bsrc, bdst)
+            except Exception as e:
+                return messagebox.showerror('Rooms', 'Could not rename the room:\n%s' % e)
+            self.fill_rooms()
+            self.room_name_var.set(new)
+            self.btn_revert.configure(state='normal' if self._has_backup(roo.path) else 'disabled')
+            self.redraw()
+            self.log('room %d: %s -> %s' % (idx, old or '(unnamed)', new))
+            for _src, _dst, f, t in plans:
+                self.log('renamed %s -> %s' % (f, t))
+            self.log('Repack the ROM to test it.')
 
         def show_all_rooms(self):
             if self.roo is None:

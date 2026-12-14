@@ -168,8 +168,15 @@ Rooms (Rooms tab, Global.ROO)
   - The table lists every room with its flags, decoded door count and Min/Max X/Y/Z. Pick a room (or double-click a row),
     edit the six values under the table and click "Apply box and save".
   - Apply writes the file straight away; the first change keeps the original under
-    <work folder>/_backup, and "Revert file to original" restores it. Room names and flags are not
+    <work folder>/_backup, and "Revert file to original" restores it. Flags and portals are not
     touched.
+  - The room name is important: the game opens "<room name>.nsbmd" and "<room name>.cvhm" in the
+    level folder, so a room whose name does not match those filenames shows an empty void in game.
+    To fix a new level where the model and collision OBJs had different names, select the room,
+    type the model's filename (without .nsbmd) in the "Name" box and click "Rename room and .CVHM…".
+    This rewrites Global.ROO and renames the matching .CVHM file to the same stem; a backup is kept
+    and scripts that refer to the old name by hash are not updated. Names are 2..39 printable ASCII
+    characters, no path separators. Repack the ROM to test it.
   - "Zoom to room" frames one box, "Show all rooms" returns to the whole level. The middle pane
     lists the decoded door/portal graph (each door's two ends and the rooms it connects);
     pink markers in the view show where the doors are. Portals are read-only.
@@ -213,6 +220,11 @@ Placement (Placement tab, Objects.LP)
     "Revert file to original" restores the backup.
 
 If something looks wrong
+  - A new level loads into an empty void: the game finds geometry by the room names in Global.ROO,
+    opening "<room>.nsbmd" and "<room>.cvhm". If the model and collision OBJs had different filenames,
+    the room name points at a model that is not there. Open the level's Global.ROO in the Rooms tab,
+    set the room name to the model's filename (without .nsbmd) and use "Rename room and .CVHM…".
+    Also give the level a player start (Placement tab): an empty Objects.LP gives the game no spawn.
   - Some parts turn/spin with the camera: those shapes sit under billboard ("BB") nodes. Redo the
     replacement with "Turn off billboard nodes" ticked.
   - Collision stops working past the edge of your new model: generate the collision again for that

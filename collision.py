@@ -563,8 +563,8 @@ def _roo_unfixed(v):
     return v / SCALE
 
 
-def _roo_names(data, offsets):
-    """Decode the packed room-name string table the record offsets point into."""
+def _roo_name_base(data, offsets):
+    """Find the base of the packed room-name table, or None if it is ambiguous."""
     n = len(data)
     runs = []
     i = ROO_RECORD
@@ -592,10 +592,17 @@ def _roo_names(data, offsets):
                 break
         if packed:
             if base is not None:
-                return [''] * len(offsets)         # ambiguous: leave the names empty
+                return None                        # ambiguous: do not guess
             base = cand
+    return base
+
+
+def _roo_names(data, offsets):
+    """Decode the packed room-name string table the record offsets point into."""
+    base = _roo_name_base(data, offsets)
     if base is None:
         return [''] * len(offsets)
+    n = len(data)
     out = []
     for o in offsets:
         p = base + o
@@ -604,6 +611,26 @@ def _roo_names(data, offsets):
             z = n
         out.append(data[p:z].decode('latin-1') if 0 < z - p <= 40 else '')
     return out
+
+
+def valid_room_name(name):
+    """A room name has to be a filename-safe printable ASCII string (2..39 chars).
+
+    Room names double as the .nsbmd/.cvhm file stems the game opens, so they must
+    not contain path separators or other characters Windows/NitroFS reject.  The
+    upper bound is what ``_roo_names`` can decode back (length + NUL <= 40).
+    """
+    s = str(name or '').strip()
+    if not 2 <= len(s) <= 39:
+        return 'the room name must be 2 to 39 characters long'
+    if any(ord(ch) < 32 or ord(ch) > 126 for ch in s):
+        return 'the room name must be printable ASCII'
+    bad = set('/\\:*?"<>|')
+    if any(ch in bad for ch in s):
+        return 'the room name cannot contain / \\ : * ? " < > or |'
+    if '\x00' in s:
+        return 'the room name cannot contain a NUL byte'
+    return None
 
 
 class Roo:
@@ -623,6 +650,9 @@ class Roo:
         self.version = ver
         self.room_count = nr
         self.counts = struct.unpack_from('<2H', data, 4)
+        self.name_base = _roo_name_base(data, [struct.unpack_from(
+            '<I', data, ROO_RECORD + ROO_RECORD_SIZE * i)[0] & 0xFFFF
+            for i in range(nr)])
         self.rooms = []
         tags = []
         for i in range(nr):
@@ -751,6 +781,66 @@ class Roo:
         struct.pack_into('<6i', self.data, room['box_offset'], *raw)
         room['box_i'] = tuple(raw)
         room['box'] = [_roo_unfixed(v) for v in raw]
+        return True
+
+    def set_name(self, index, name, allow_duplicate=False):
+        """Rename room `index` by rewriting the packed name table.
+
+        Room names are offsets into a packed string table at the end of the file,
+        not stored inside the room records.  The whole table is rebuilt so that
+        every room's name stays NUL-terminated and packed with no gaps (``_roo_names``
+        relies on that).  Tag flags/portal counts are preserved; only the low 16
+        bits of each tag (the name offset) change.
+
+        Returns True when the file changed, False for an unchanged name.  Raises
+        CollisionError for an invalid name, a duplicate name or an unreadable
+        name table.  Call write() afterwards (the GUI keeps a backup first).
+        """
+        if not 0 <= index < len(self.rooms):
+            raise CollisionError('no such room')
+        err = valid_room_name(name)
+        if err:
+            raise CollisionError(err)
+        name = str(name).strip()
+        room = self.rooms[index]
+        if room['name'] == name:
+            return False
+        others = [r['name'].upper() for i, r in enumerate(self.rooms) if i != index]
+        if name.upper() in others and not allow_duplicate:
+            raise CollisionError('another room is already named %s' % name)
+        base = self.name_base
+        if base is None:
+            base = _roo_name_base(self.data, [r['name_offset'] for r in self.rooms])
+        if base is None:
+            raise CollisionError('cannot locate the room-name table; refusing to rename')
+        names = [name if i == index else r['name'] for i, r in enumerate(self.rooms)]
+        if not all(names):
+            raise CollisionError('cannot rebuild the name table: some room names are unreadable')
+        table = b''.join(n.encode('latin-1') + b'\x00' for n in names)
+        if len(table) <= len(self.data) - base:
+            # Rewrite in place; NUL-pad the rest so the file size stays identical.
+            self.data[base:base + len(table)] = table
+            self.data[base + len(table):] = b'\x00' * (len(self.data) - base - len(table))
+            new_base = base
+        else:
+            # A longer table goes at EOF; blank the old strings so the name-table
+            # scanner cannot find two plausible bases.
+            old_end = max(base + r['name_offset'] + len(r['name']) + 1 for r in self.rooms)
+            self.data[base:min(old_end, len(self.data))] = \
+                b'\x00' * max(0, min(old_end, len(self.data)) - base)
+            new_base = len(self.data)
+            self.data.extend(table)
+        offs, pos = [], 0
+        for n in names:
+            offs.append(pos)
+            pos += len(n) + 1
+        for r, off in zip(self.rooms, offs):
+            rec = r['record_offset']
+            tag = struct.unpack_from('<I', self.data, rec)[0]
+            struct.pack_into('<I', self.data, rec, (tag & 0xFFFF0000) | off)
+            r['name_offset'] = off
+            r['name'] = names[r['index']]
+        self.name_base = new_base
         return True
 
     def grow(self, index, bmin, bmax):
